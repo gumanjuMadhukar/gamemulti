@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CITY_LIST, CityId, NEPAL_CITIES } from '../data/cities';
 import { LANDMARKS } from '../data/kathmandu';
+import { BUS_STOP_SPOT, HOSPITAL_SPOT, KIRANA_SPOT } from '../scene/CityServices';
 import { RoadSeg } from '../types';
 import { ride } from '../utils/rideState';
 
@@ -24,6 +25,23 @@ function latLonToLocal(lat: number, lon: number, city: CityId) {
     x: (lon - c.lon) * mLon,
     z: (lat - c.lat) * -111132
   };
+}
+
+function localToLatLon(x: number, z: number, city: CityId) {
+  const c = NEPAL_CITIES[city];
+  const mLon = 111320 * Math.cos((c.lat * Math.PI) / 180);
+  return {
+    lat: c.lat - z / 111132,
+    lon: c.lon + x / mLon
+  };
+}
+
+function latLonToTile(lat: number, lon: number, z: number) {
+  const n = Math.pow(2, z);
+  const x = ((lon + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  return { x, y };
 }
 
 function nearestCity(lat: number, lon: number): CityId {
@@ -64,12 +82,15 @@ export function InteractiveMap({
   onClose: () => void;
 }) {
   const cvsRef = useRef<HTMLCanvasElement>(null);
-  const [zoom, setZoom] = useState(1.25);
+  const [zoom, setZoom] = useState(1.2);
+  const [tileMode, setTileMode] = useState(true);
   const [gpsOn, setGpsOn] = useState(false);
-  const [followGps, setFollowGps] = useState(true);
+  const [followGps, setFollowGps] = useState(false);
   const [gpsStatus, setGpsStatus] = useState('');
   const [gps, setGps] = useState<GpsFix | null>(null);
   const watchRef = useRef<number | null>(null);
+  const tileCache = useRef(new Map<string, HTMLImageElement>());
+  const [tileTick, setTileTick] = useState(0);
 
   const roadPath = useMemo(() => {
     const p = new Path2D();
@@ -106,11 +127,11 @@ export function InteractiveMap({
         };
         setGps(fix);
         const autoCity = nearestCity(fix.lat, fix.lon);
-        setGpsStatus(`Live GPS ±${fix.acc}m · Nearest: ${NEPAL_CITIES[autoCity].name}`);
+        setGpsStatus(`Live GPS ±${fix.acc}m · ${fix.lat.toFixed(4)}, ${fix.lon.toFixed(4)} (${NEPAL_CITIES[autoCity].name})`);
         if (followGps) {
           const local = latLonToLocal(fix.lat, fix.lon, cityId);
-          // Only sync rider inside reasonable map radius so they don't teleport 1000km away
-          if (Math.hypot(local.x, local.z) < 2200) {
+          // Clamp inside the rendered OSM city radius so the rider never lands on empty outer ground
+          if (Math.hypot(local.x, local.z) < 200) {
             window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: local.x, z: local.z } }));
           }
         }
@@ -130,7 +151,7 @@ export function InteractiveMap({
 
   const gpsLocal = gps ? latLonToLocal(gps.lat, gps.lon, cityId) : null;
 
-  // Render full interactive canvas map
+  // Render full interactive canvas map with real OpenStreetMap raster tiles underneath
   useEffect(() => {
     const cvs = cvsRef.current;
     if (!cvs) return;
@@ -143,32 +164,67 @@ export function InteractiveMap({
     c.fillStyle = '#121619';
     c.fillRect(0, 0, W, H);
 
-    // Subtle grid lines
-    c.strokeStyle = 'rgba(255,255,255,0.04)';
-    c.lineWidth = 1;
-    for (let i = 0; i < W; i += 48) { c.beginPath(); c.moveTo(i, 0); c.lineTo(i, H); c.stroke(); }
-    for (let j = 0; j < H; j += 48) { c.beginPath(); c.moveTo(0, j); c.lineTo(W, j); c.stroke(); }
+    // Real OpenStreetMap background tiles (z=17 fits the city nicely at zoom ~1.2)
+    if (tileMode) {
+      const zTile = zoom >= 1.8 ? 18 : zoom >= 0.85 ? 17 : 16;
+      const centerLL = localToLatLon(playerX, playerZ, cityId);
+      const cTile = latLonToTile(centerLL.lat, centerLL.lon, zTile);
+      const mPerPx = (156543.03392 * Math.cos((centerLL.lat * Math.PI) / 180)) / Math.pow(2, zTile);
+      const tileScale = mPerPx * zoom;
+      const drawSize = 256 * tileScale;
+
+      const spanX = Math.ceil(W / drawSize / 2) + 1;
+      const spanY = Math.ceil(H / drawSize / 2) + 1;
+      const baseX = Math.floor(cTile.x);
+      const baseY = Math.floor(cTile.y);
+
+      c.save();
+      c.globalAlpha = 0.72;
+      for (let dx = -spanX; dx <= spanX; dx++) {
+        for (let dy = -spanY; dy <= spanY; dy++) {
+          const tx = baseX + dx;
+          const ty = baseY + dy;
+          const key = `${zTile}/${tx}/${ty}`;
+          let img = tileCache.current.get(key);
+          if (!img) {
+            img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.src = `https://tile.openstreetmap.org/${zTile}/${tx}/${ty}.png`;
+            img.onload = () => setTileTick((v) => v + 1);
+            tileCache.current.set(key, img);
+          }
+          if (img.complete && img.naturalWidth > 0) {
+            const sx = W / 2 + (tx - cTile.x) * drawSize;
+            const sy = H / 2 + (ty - cTile.y) * drawSize;
+            c.drawImage(img, sx, sy, drawSize + 0.5, drawSize + 0.5);
+          }
+        }
+      }
+      c.restore();
+    } else {
+      c.strokeStyle = 'rgba(255,255,255,0.05)';
+      c.lineWidth = 1;
+      for (let i = 0; i < W; i += 48) { c.beginPath(); c.moveTo(i, 0); c.lineTo(i, H); c.stroke(); }
+      for (let j = 0; j < H; j += 48) { c.beginPath(); c.moveTo(0, j); c.lineTo(W, j); c.stroke(); }
+    }
 
     c.save();
     c.translate(W / 2, H / 2);
     c.scale(zoom, zoom);
     c.translate(-playerX, -playerZ);
 
-    // Roads
+    // Local OSM road vectors (subtle highlight over real tiles)
     c.lineCap = 'round';
-    c.lineWidth = 6 / Math.max(0.6, zoom * 0.7);
-    c.strokeStyle = '#090b0d';
-    c.stroke(roadPath);
-    c.lineWidth = 4 / Math.max(0.6, zoom * 0.7);
-    c.strokeStyle = '#536068';
+    c.lineWidth = (tileMode ? 2.5 : 5.5) / Math.max(0.6, zoom * 0.7);
+    c.strokeStyle = tileMode ? 'rgba(255, 224, 150, 0.35)' : '#536068';
     c.stroke(roadPath);
 
     // Active navigation route line
     const target = LANDMARKS.find((l) => l.id === targetId);
     if (target) {
-      c.lineWidth = 2.6 / Math.max(0.7, zoom * 0.6);
-      c.strokeStyle = '#ff7a3c';
-      c.setLineDash([6, 6]);
+      c.lineWidth = 3.2 / Math.max(0.7, zoom * 0.6);
+      c.strokeStyle = '#ff6b2b';
+      c.setLineDash([7, 6]);
       c.beginPath();
       c.moveTo(playerX, playerZ);
       c.lineTo(target.x, target.z);
@@ -176,35 +232,47 @@ export function InteractiveMap({
       c.setLineDash([]);
     }
 
-    // Petrol pump marker
-    if (ride.pump) {
-      c.fillStyle = '#e8b23a';
-      c.fillRect(ride.pump.x - 7, ride.pump.z - 7, 14, 14);
-      c.fillStyle = '#14181b';
+    // Service Pins: Petrol Pump, Hospital, Kirana Shop, Bus Stop
+    const drawBadge = (x: number, z: number, label: string, bg: string, fg = '#fff') => {
+      c.fillStyle = bg;
+      c.fillRect(x - 8, z - 8, 16, 16);
+      c.strokeStyle = '#0f172a';
+      c.lineWidth = 1.5;
+      c.strokeRect(x - 8, z - 8, 16, 16);
+      c.fillStyle = fg;
       c.font = 'bold 10px sans-serif';
       c.textAlign = 'center';
       c.textBaseline = 'middle';
-      c.fillText('P', ride.pump.x, ride.pump.z + 0.5);
-    }
+      c.fillText(label, x, z + 0.5);
+    };
+    if (ride.pump) drawBadge(ride.pump.x, ride.pump.z, 'P', '#eab308', '#111');
+    drawBadge(HOSPITAL_SPOT.x, HOSPITAL_SPOT.z, 'H', '#dc2626', '#fff');
+    drawBadge(KIRANA_SPOT.x, KIRANA_SPOT.z, 'S', '#16a34a', '#fff');
+    drawBadge(BUS_STOP_SPOT.x, BUS_STOP_SPOT.z, 'B', '#0ea5e9', '#fff');
 
     // Landmarks
     for (const lm of LANDMARKS) {
       const active = lm.id === targetId;
       c.beginPath();
       c.arc(lm.x, lm.z, active ? 7 : 5, 0, Math.PI * 2);
-      c.fillStyle = active ? '#ff7a3c' : '#d9dcdd';
+      c.fillStyle = active ? '#ff7a3c' : '#f8fafc';
+      c.strokeStyle = '#0f172a';
+      c.lineWidth = 2;
       c.fill();
+      c.stroke();
       c.font = `${active ? '700' : '600'} 11px sans-serif`;
-      c.fillStyle = active ? '#ffcf99' : '#f1f5f9';
+      c.fillStyle = '#0b0f14';
       c.textAlign = 'left';
+      c.fillText(lm.name, lm.x + 11, lm.z + 5);
+      c.fillStyle = active ? '#ffd0a1' : '#ffffff';
       c.fillText(lm.name, lm.x + 10, lm.z + 4);
     }
 
     // Live GPS blue pulse dot
     if (gpsLocal) {
       c.beginPath();
-      c.arc(gpsLocal.x, gpsLocal.z, 12, 0, Math.PI * 2);
-      c.fillStyle = 'rgba(59, 130, 246, 0.28)';
+      c.arc(gpsLocal.x, gpsLocal.z, 13, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(59, 130, 246, 0.30)';
       c.fill();
       c.beginPath();
       c.arc(gpsLocal.x, gpsLocal.z, 5.5, 0, Math.PI * 2);
@@ -220,10 +288,10 @@ export function InteractiveMap({
     c.translate(playerX, playerZ);
     c.rotate(-playerYaw);
     c.beginPath();
-    c.moveTo(0, -10);
-    c.lineTo(7, 8);
+    c.moveTo(0, -11);
+    c.lineTo(7.5, 8);
     c.lineTo(0, 4);
-    c.lineTo(-7, 8);
+    c.lineTo(-7.5, 8);
     c.closePath();
     c.fillStyle = '#ffffff';
     c.strokeStyle = '#0b0d0f';
@@ -233,7 +301,7 @@ export function InteractiveMap({
     c.restore();
 
     c.restore();
-  }, [roadPath, zoom, playerX, playerZ, playerYaw, targetId, gpsLocal]);
+  }, [roadPath, zoom, tileMode, tileTick, cityId, playerX, playerZ, playerYaw, targetId, gpsLocal]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const cvs = cvsRef.current;
@@ -244,16 +312,13 @@ export function InteractiveMap({
     const wx = (cx - cvs.width / 2) / zoom + playerX;
     const wz = (cy - cvs.height / 2) / zoom + playerZ;
 
-    // Pick closest landmark within 26 m
     let best = null as (typeof LANDMARKS)[number] | null;
-    let minD = 26;
+    let minD = 28;
     for (const lm of LANDMARKS) {
       const d = Math.hypot(lm.x - wx, lm.z - wz);
       if (d < minD) { minD = d; best = lm; }
     }
-    if (best) {
-      onSelectTarget(best.id);
-    }
+    if (best) onSelectTarget(best.id);
   };
 
   const target = LANDMARKS.find((l) => l.id === targetId) || LANDMARKS[0];
@@ -265,12 +330,15 @@ export function InteractiveMap({
       <div className="imap-card" onClick={(e) => e.stopPropagation()}>
         <div className="imap-head">
           <div>
-            <h3>{NEPAL_CITIES[cityId].name} Interactive Map</h3>
+            <h3>{NEPAL_CITIES[cityId].name} Live Map</h3>
             <small>
-              Heading to <b>{target.name}</b> · {dist} m ({dir}) · Click any landmark to navigate
+              To <b>{target.name}</b> · {dist} m ({dir}) · [H] Hospital · [S] Shop · [P] Petrol · [B] Bus
             </small>
           </div>
           <div className="imap-actions">
+            <button type="button" onClick={() => setTileMode((v) => !v)}>
+              {tileMode ? 'OSM Map' : 'Vector'}
+            </button>
             <button type="button" onClick={() => setZoom((z) => Math.max(0.45, z - 0.25))}>−</button>
             <button type="button" onClick={() => setZoom((z) => Math.min(3.5, z + 0.25))}>+</button>
             <button
@@ -278,7 +346,7 @@ export function InteractiveMap({
               className={gpsOn ? 'gps-btn on' : 'gps-btn'}
               onClick={() => setGpsOn((v) => !v)}
             >
-              {gpsOn ? '● Live GPS ON' : 'Use Live GPS'}
+              {gpsOn ? '● Live GPS' : 'Use Live GPS'}
             </button>
             <button type="button" className="rd-close" onClick={onClose}>✕</button>
           </div>
@@ -299,7 +367,7 @@ export function InteractiveMap({
               className={followGps ? 'chip on' : 'chip'}
               onClick={() => setFollowGps((v) => !v)}
             >
-              Follow Live GPS: {followGps ? 'ON' : 'OFF'}
+              Follow GPS: {followGps ? 'ON' : 'OFF'}
             </button>
             {KNOWN_SPOTS.map((s) => (
               <button
@@ -309,9 +377,9 @@ export function InteractiveMap({
                 onClick={() => {
                   onSelectCity(s.city);
                   setGps({ lat: s.lat, lon: s.lon, acc: 5, heading: null });
-                  setGpsStatus(`Home pin set: ${s.label} (${s.lat.toFixed(4)}, ${s.lon.toFixed(4)})`);
-                  const local = latLonToLocal(s.lat, s.lon, s.city);
-                  window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: Math.max(-180, Math.min(180, local.x * 0.1)), z: Math.max(-180, Math.min(180, local.z * 0.1)) } }));
+                  setGpsStatus(`Location set: ${s.label} — spawned in city center`);
+                  // Always spawn right inside the rendered 3D city center so the rider sees real buildings & streets!
+                  window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: 0, z: 8 } }));
                 }}
               >
                 📍 {s.label}

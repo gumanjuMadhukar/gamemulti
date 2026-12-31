@@ -7,6 +7,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { playerMotion, ride } from '../utils/physicsEventsBridge';
 
 export const KIRANA_SPOT = { x: -13.5, z: 4.5, name: 'Basantapur Kirana Pasal' };
+export const HOSPITAL_SPOT = { x: 18.5, z: 12.0, name: 'City Hospital & Clinic' };
 export const BUS_STOP_SPOT = { x: -4.5, z: 13.5, name: 'Sajha Bus Stop' };
 
 export interface RideJob {
@@ -71,6 +72,18 @@ export function tryCityInteract(
     return true;
   }
 
+  // 1b. Hospital & Pharmacy
+  if (Math.hypot(px - HOSPITAL_SPOT.x, pz - HOSPITAL_SPOT.z) < 4.2) {
+    if (key === 'f') {
+      if (npr < 80) onToast('Hospital checkup costs NPR 80');
+      else onSpend(80, 100, 'Doctor treated you — Full 100 HP!');
+    } else {
+      if (npr < 50) onToast('First-Aid Kit costs NPR 50');
+      else onSpend(50, 50, 'Bought First-Aid Kit (+50 HP)');
+    }
+    return true;
+  }
+
   // 2. Local Sajha Bus Stop
   if (key === 'f' && Math.hypot(px - BUS_STOP_SPOT.x, pz - BUS_STOP_SPOT.z) < 3.6) {
     if (npr < 25) {
@@ -122,6 +135,9 @@ export function tryCityInteract(
 export function getCityServicePrompt(px: number, pz: number): string {
   if (Math.hypot(px - KIRANA_SPOT.x, pz - KIRANA_SPOT.z) < 3.4) {
     return '[F] Buy Water (NPR 30) · [G] Buy Wai-Wai (NPR 60)';
+  }
+  if (Math.hypot(px - HOSPITAL_SPOT.x, pz - HOSPITAL_SPOT.z) < 4.2) {
+    return '[F] Hospital Checkup (NPR 80 → Full HP) · [G] First-Aid Kit (NPR 50)';
   }
   if (Math.hypot(px - BUS_STOP_SPOT.x, pz - BUS_STOP_SPOT.z) < 3.6) {
     const nextStop = BUS_STOPS[(cityServiceState.busStopIdx + 1) % BUS_STOPS.length];
@@ -331,10 +347,53 @@ function WaitingPassengers() {
   );
 }
 
+/** City Hospital & Pharmacy Clinic with Doctor & Ambulance Bay */
+function HospitalClinic() {
+  const tex = useMemo(() => signTex('अस्पताल · HOSPITAL', '24h Emergency · First-Aid NPR 50', '#991b1b', '#ffffff'), []);
+  useEffect(() => () => tex.dispose(), [tex]);
+
+  return (
+    <group position={[HOSPITAL_SPOT.x, 0, HOSPITAL_SPOT.z]} rotation={[0, -0.35, 0]}>
+      {/* Main white clinic building */}
+      <mesh position={[0, 2.2, -1.6]} castShadow receiveShadow>
+        <boxGeometry args={[6.4, 4.4, 4.2]} />
+        <meshStandardMaterial color="#f1f5f9" roughness={0.62} />
+      </mesh>
+      {/* Red emergency canopy & stripe */}
+      <mesh position={[0, 2.9, 1.1]} castShadow>
+        <boxGeometry args={[4.4, 0.16, 1.8]} />
+        <meshStandardMaterial color="#b91c1c" roughness={0.45} />
+      </mesh>
+      <mesh position={[0, 3.6, 0.52]}>
+        <planeGeometry args={[4.4, 0.72]} />
+        <meshStandardMaterial map={tex} />
+      </mesh>
+      {/* Red cross emblem on roof */}
+      <mesh position={[0, 4.95, 0.4]}>
+        <boxGeometry args={[0.9, 0.28, 0.18]} />
+        <meshStandardMaterial color="#dc2626" emissive="#dc2626" emissiveIntensity={0.45} />
+      </mesh>
+      <mesh position={[0, 4.95, 0.4]}>
+        <boxGeometry args={[0.28, 0.9, 0.18]} />
+        <meshStandardMaterial color="#dc2626" emissive="#dc2626" emissiveIntensity={0.45} />
+      </mesh>
+      {/* Doctor greeting outside */}
+      <group position={[0, 0, 1.25]}>
+        <LocalPerson variant={1} phase={0.7} />
+      </group>
+      <mesh position={[0, 0.05, 1.9]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.7, 0.95, 24]} />
+        <meshBasicMaterial color="#ef4444" transparent opacity={0.7} />
+      </mesh>
+    </group>
+  );
+}
+
 export function CityServices() {
   return (
     <group name="city-services">
       <KiranaShop />
+      <HospitalClinic />
       <BusStopShelter />
       <SajhaBus />
       <WaitingPassengers />

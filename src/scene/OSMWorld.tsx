@@ -111,7 +111,7 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
   useMemo(() => {
     for (const t of [pavingDiff, pavingNorm, pavingRough]) {
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(720, 720);
+      t.repeat.set(960, 960);
       t.anisotropy = quality.anisotropy;
     }
     // Walls and roads carry real-world UVs, so these tile once per unit
@@ -187,7 +187,7 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
             map={pavingDiff}
             normalMap={pavingNorm}
             roughnessMap={pavingRough}
-            normalScale={new THREE.Vector2(0.9, 0.9)}
+            normalScale={new THREE.Vector2(1.25, 1.25)}
             roughness={wet ? 0.42 : 1}
             color={wet ? '#8d8f92' : '#ffffff'}
             envMapIntensity={wet ? 1.1 : 0.45}
