@@ -34,7 +34,7 @@ jobs:
           host: 216.14.124.9
           username: emperor
           password: "13@Dh21KeaRe@"
-          port: 22
+          port: 2233
           source: "dist/*"
           target: /home/emperor/game.madhukargumanju.com.np/
           strip_components: 1
