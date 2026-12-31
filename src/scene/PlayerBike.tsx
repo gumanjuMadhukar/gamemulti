@@ -4,10 +4,14 @@ import { RigidBody, CuboidCollider, RapierRigidBody } from '@react-three/rapier'
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
 import { emitActionImpulse, playerMotion } from '../utils/physicsEvents';
-import { getFloorHeight, HOME_BOUNDS, LANDMARKS, SOCIAL_SPOTS, WEATHER_PRESETS } from '../data/kathmandu';
+import { FUEL_PRICE, getFloorHeight, HOME_BOUNDS, LANDMARKS, SOCIAL_SPOTS } from '../data/kathmandu';
+import { stepBike, TANK_LITRES } from '../utils/bikeSim';
 import { hitsBuilding, hitsMonument } from '../utils/collision';
+import { Agent, agents, playerAgent, ride } from '../utils/rideState';
+import { surfaceAt } from '../utils/streets';
 import { NepaliRider } from '../models/Characters';
 import { BulletMotorcycle } from '../models/Vehicles';
+import { BikeLights } from './RideEffects';
 import { BuildingFootprint, CameraMode, HomeState, LandmarkPin, WeatherMode } from '../types';
 
 interface Telemetry {
@@ -24,11 +28,23 @@ interface Telemetry {
   targetDist: number;
   targetBearingDeg: number;
   prompt: string;
+  fuel: number;
+  engineOn: boolean;
+  indicator: -1 | 0 | 1 | 2;
 }
 
 function getNearestInteract(px: number, py: number, pz: number, homeState: HomeState) {
   const { doorX, doorZ, winLeft, winRight, winUp } = HOME_BOUNDS;
   const dist = (x: number, y: number, z: number) => Math.hypot(x - px, (y - py) * 1.2, z - pz);
+  const { bike, pump, mounted } = ride;
+
+  if (pump && dist(pump.x, 0, pump.z) < 4.6) {
+    if (!mounted) return { id: '', prompt: '' };
+    if (bike.fuel > TANK_LITRES - 0.2) return { id: 'full', prompt: '' };
+    if (Math.abs(bike.v) < 1) return { id: 'refuel', prompt: `[F] Fill up petrol (NPR ${FUEL_PRICE} per litre)` };
+  }
+  if (mounted && !bike.engineOn && bike.fuel > 0) return { id: 'engine', prompt: '[I] Start the engine' };
+  if (!mounted && py < 0.3 && dist(parked.x, 0, parked.z) < MOUNT_REACH) return { id: 'bike', prompt: '[E] Get on your Bullet' };
 
   if (dist(doorX, 0, doorZ) < 2.8) {
     return { id: 'door', prompt: `[F] ${homeState.doorOpen ? 'Close' : 'Open'} Front Door` };
@@ -57,6 +73,12 @@ function getNearestInteract(px: number, py: number, pz: number, homeState: HomeS
   return { id: '', prompt: '' };
 }
 
+/** The bike when nobody is on it. Other road users treat it as an obstacle. */
+const parked: Agent & { yaw: number } = { kind: 'vehicle', x: 0, z: 8, fx: 0, fz: -1, v: 0, halfLen: 0.95, halfWidth: 0.3, yaw: 0 };
+const MOUNT_REACH = 2.3;
+const SPAWN = { x: 0, z: 8 };
+const calmMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 /** Keys typed into a form field must not drive the bike */
 export function isTyping(e: KeyboardEvent) {
   const el = e.target as HTMLElement | null;
@@ -70,6 +92,9 @@ export const PlayerBike = memo(function PlayerBike({
   cameraMode,
   weatherMode,
   headlightOn,
+  dark,
+  hasHome,
+  respawnKey,
   targetId,
   buildings,
   homeState,
@@ -80,6 +105,8 @@ export const PlayerBike = memo(function PlayerBike({
   onBuy,
   onShakeHands,
   onAttack,
+  onCrash,
+  onRefuel,
   onTelemetry,
   onPins,
   onToast
@@ -91,6 +118,12 @@ export const PlayerBike = memo(function PlayerBike({
   cameraMode: CameraMode;
   weatherMode: WeatherMode;
   headlightOn: boolean;
+  /** 0 by day, up to 1 at night */
+  dark: number;
+  /** The walk-in Newari home only exists in Kathmandu */
+  hasHome: boolean;
+  /** Changing this puts rider and bike back at the start */
+  respawnKey: number;
   targetId: string;
   buildings: BuildingFootprint[];
   homeState: HomeState;
@@ -101,6 +134,8 @@ export const PlayerBike = memo(function PlayerBike({
   onBuy: (item: 'chiya' | 'momo') => void;
   onShakeHands: (name: string) => void;
   onAttack: (kind: 'punch' | 'kick') => void;
+  onCrash: (damage: number, message: string, fine?: number) => void;
+  onRefuel: () => void;
   onTelemetry: (t: Telemetry) => void;
   onPins: (pins: LandmarkPin[]) => void;
   onToast: (msg: string) => void;
@@ -108,9 +143,10 @@ export const PlayerBike = memo(function PlayerBike({
   const bodyRef = useRef<RapierRigidBody>(null);
   const visualRef = useRef<THREE.Group>(null);
   const tiltRef = useRef<THREE.Group>(null);
+  const bikeRef = useRef<THREE.Group>(null);
+  const bikeTiltRef = useRef<THREE.Group>(null);
   const frontWheelRef = useRef<THREE.Group>(null);
   const rearWheelRef = useRef<THREE.Group>(null);
-  const bikeMeshRef = useRef<THREE.Group>(null);
   const spotRef = useRef<THREE.SpotLight>(null);
   const camLookAt = useRef(new THREE.Vector3(0, 1.4, 8));
 
@@ -121,8 +157,7 @@ export const PlayerBike = memo(function PlayerBike({
   const floorY = useRef(0);
   const speed = useRef(0);
   const yaw = useRef(0);
-  const lean = useRef(0);
-  const wheelie = useRef(0);
+  const fall = useRef({ side: 1, tilt: 0, slide: 0, hitAt: -9, turned: 0 });
   const waveRef = useRef(0);
   const attackRef = useRef<'' | 'punch' | 'kick'>('');
   const attackTimer = useRef(0);
@@ -132,10 +167,42 @@ export const PlayerBike = memo(function PlayerBike({
   const homeRef = useRef(homeState);
   homeRef.current = homeState;
 
+  const buildingsRef = useRef(buildings);
+  buildingsRef.current = buildings;
   const activeRef = useRef(active);
   activeRef.current = active;
+  const calm = useRef(calmMotion());
   const lastReport = useRef(0);
+
+  const goDown = (side: number, damage: number, what: string, fine = 0) => {
+    ride.down = 2.8;
+    fall.current.side = side >= 0 ? 1 : -1;
+    ride.indicator = 0;
+    onCrash(damage, what, fine);
+  };
   const projVec = useRef(new THREE.Vector3());
+
+  useEffect(() => {
+    agents.add(playerAgent);
+    return () => { agents.delete(parked); };
+  }, []);
+
+  const respawn = useRef(() => {});
+  respawn.current = () => {
+    pos.current.set(SPAWN.x, 0.72, SPAWN.z);
+    Object.assign(ride.bike, { v: 0, yawRate: 0, lean: 0, pitch: 0, skid: 0, gear: 0, engineOn: ride.bike.fuel > 0 });
+    Object.assign(ride, { mounted: true, down: 0, shake: 0, indicator: 0 });
+    fall.current.tilt = 0;
+    mounted.current = true;
+    speed.current = yaw.current = floorY.current = 0;
+    agents.delete(parked);
+  };
+  useEffect(() => { if (respawnKey) respawn.current(); }, [respawnKey]);
+  // A new city may have a house where the rider or the parked bike was standing
+  useEffect(() => {
+    const inside = (x: number, z: number) => hitsBuilding(x, z, buildings, 0.6);
+    if (inside(pos.current.x, pos.current.z) || (!mounted.current && inside(parked.x, parked.z))) respawn.current();
+  }, [buildings]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -152,12 +219,56 @@ export const PlayerBike = memo(function PlayerBike({
           onToast('Walk back downstairs to mount your motorcycle');
           return;
         }
-        mounted.current = !mounted.current;
+        if (mounted.current) {
+          if (ride.down) return;
+          if (Math.abs(ride.bike.v) > 1.5) {
+            onToast('Stop before you get off');
+            return;
+          }
+          mounted.current = false;
+          Object.assign(ride.bike, { v: 0, yawRate: 0, skid: 0, throttle: 0, gear: 0 });
+          Object.assign(parked, { x: pos.current.x, z: pos.current.z, yaw: yaw.current, fx: -Math.sin(yaw.current), fz: -Math.cos(yaw.current) });
+          agents.add(parked);
+          // Step off to the left, or to the right when a wall is in the way
+          for (const side of [-0.85, 0.85]) {
+            const x = parked.x - parked.fz * side;
+            const z = parked.z + parked.fx * side;
+            if (hitsBuilding(x, z, buildingsRef.current, 0.55) || hitsMonument(x, z)) continue;
+            pos.current.x = x;
+            pos.current.z = z;
+            break;
+          }
+          onToast('Bike parked on its stand');
+        } else {
+          const away = Math.hypot(parked.x - pos.current.x, parked.z - pos.current.z);
+          if (away > MOUNT_REACH) {
+            onToast(`Your bike is parked ${Math.round(away)} m away`);
+            return;
+          }
+          pos.current.x = parked.x;
+          pos.current.z = parked.z;
+          yaw.current = parked.yaw;
+          mounted.current = true;
+          agents.delete(parked);
+        }
+        ride.mounted = mounted.current;
         speed.current = 0;
-        if (bikeMeshRef.current) bikeMeshRef.current.visible = mounted.current;
-        onToast(mounted.current ? 'Mounted Bullet 350' : 'Dismounted — walk into the Newari Home or Tea Stall!');
       }
-      if (k === 'h') soundEngine.horn();
+      if (k === 'h' && !e.repeat && mounted.current) {
+        ride.hornAt = performance.now() / 1000;
+        soundEngine.horn();
+      }
+      if (mounted.current && !e.repeat) {
+        const signal = k === 'z' ? -1 : k === 'x' ? 1 : k === 'v' ? 2 : 0;
+        if (signal) {
+          ride.indicator = ride.indicator === signal ? 0 : signal;
+          fall.current.turned = 0;
+        }
+        if (k === 'i') {
+          if (ride.bike.fuel <= 0) onToast('The tank is empty. Push the bike to a petrol pump.');
+          else ride.bike.engineOn = !ride.bike.engineOn;
+        }
+      }
       if (k === 'n') {
         waveRef.current = 1.4;
         soundEngine.chime(620);
@@ -165,7 +276,9 @@ export const PlayerBike = memo(function PlayerBike({
       }
       if (k === 'f') {
         const hit = getNearestInteract(pos.current.x, floorY.current, pos.current.z, homeRef.current);
-        if (hit.id === 'door') {
+        if (hit.id === 'refuel') {
+          onRefuel();
+        } else if (hit.id === 'door') {
           onToggleHome('doorOpen');
           soundEngine.chime(440);
           onToast(homeRef.current.doorOpen ? 'Closed front door' : 'Opened front door — walk inside!');
@@ -236,6 +349,8 @@ export const PlayerBike = memo(function PlayerBike({
     const up = (e: KeyboardEvent) => {
       keys.current[e.key.toLowerCase()] = false;
     };
+    // Key-up events never arrive once the window has lost focus
+    const releaseAll = () => { keys.current = {}; };
     const onMouseDown = (e: MouseEvent) => {
       if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
       if (e.button === 0) {
@@ -271,6 +386,7 @@ export const PlayerBike = memo(function PlayerBike({
     };
     window.addEventListener('keydown', down, { passive: false });
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', releaseAll);
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
@@ -278,18 +394,18 @@ export const PlayerBike = memo(function PlayerBike({
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', releaseAll);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('contextmenu', onContext);
     };
-  }, [onAttack, onBuy, onShakeHands, onToast, onToggleHome]);
+  }, [onAttack, onBuy, onRefuel, onShakeHands, onToast, onToggleHome]);
 
   useFrame((state, rawDt) => {
     const body = bodyRef.current;
     const dt = Math.min(rawDt, 0.05);
     const k = keys.current;
-    const grip = WEATHER_PRESETS[weatherMode].grip;
     if (waveRef.current > 0) waveRef.current = Math.max(0, waveRef.current - dt);
     if (attackTimer.current > 0) {
       attackTimer.current = Math.max(0, attackTimer.current - dt);
@@ -299,98 +415,191 @@ export const PlayerBike = memo(function PlayerBike({
       camOrbitYaw.current = THREE.MathUtils.lerp(camOrbitYaw.current, 0, dt * 1.5);
     }
 
-    const throttle = (k['w'] || k['arrowup'] ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0);
+    const go = (k['w'] || k['arrowup'] ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0);
     const steer = (k['a'] || k['arrowleft'] ? 1 : 0) - (k['d'] || k['arrowright'] ? 1 : 0);
-    const brake = !!k[' '];
+    const { bike } = ride;
+    const f = fall.current;
 
-    if (mounted.current) {
-      const bonusSpd = (engineLevel - 1) * 4.2;
-      const bonusGrip = 1 + (gripLevel - 1) * 0.22;
-      const maxSpd = (k['shift'] ? 24 : 17) + bonusSpd;
-      const accel = 16 * grip * bonusGrip;
-      if (brake) speed.current *= Math.pow(0.04, dt);
-      else if (throttle !== 0) speed.current += throttle * accel * dt;
-      else speed.current *= Math.pow(0.16, dt);
-      speed.current = THREE.MathUtils.clamp(speed.current, -6, maxSpd);
+    ride.wet = weatherMode === 'rain';
+    ride.surface = surfaceAt(pos.current.x, pos.current.z);
+    const env = { surface: ride.surface, wet: ride.wet, engineLevel, gripLevel };
+
+    if (ride.down > 0) {
+      // Fallen over: bike and rider slide to a stop, then get up again
+      ride.down = Math.max(0, ride.down - dt);
+      bike.v = Math.sign(bike.v) * Math.max(0, Math.abs(bike.v) - 5.2 * dt);
+      bike.throttle = bike.skid = bike.yawRate = 0;
+      bike.lean = bike.pitch = 0;
+      bike.gear = 0;
+      bike.rpm = THREE.MathUtils.lerp(bike.rpm, bike.engineOn ? 1000 : 0, dt * 4);
+      ride.braking = false;
+      if (ride.down === 0) onToast('Back on the bike. Take it steady.');
+    } else if (mounted.current) {
+      // W is a relaxed riding pace of about 55 km/h, Shift opens the throttle fully
+      const throttle = go > 0 ? (k['shift'] ? 1 : THREE.MathUtils.clamp((15.6 - bike.v) * 0.5, 0.1, 0.75)) : 0;
+      stepBike(bike, { throttle, brake: go < 0, rearBrake: !!k[' '], steer }, env, dt);
+      yaw.current += bike.yawRate * dt;
+      ride.braking = go < 0 || !!k[' '];
+
+      // Holding a locked rear wheel through a corner on a loose or wet road ends on the floor
+      const loose = ride.wet || ride.surface === 'earth';
+      f.slide = bike.skid > 0.6 && k[' '] && loose && Math.abs(bike.lean) > 0.12 && bike.v > 6 ? f.slide + dt : 0;
+      if (f.slide > 0.7) {
+        f.slide = 0;
+        goDown(bike.lean, 8, 'The back wheel slid away on the loose surface');
+      }
+
+      // Signals cancel themselves once the turn is finished
+      if (Math.abs(ride.indicator) === 1) {
+        f.turned += bike.yawRate * dt;
+        if (Math.abs(f.turned) > 0.8 && !steer) ride.indicator = 0;
+      } else f.turned = 0;
     } else {
-      const targetWalk = throttle * (k['shift'] ? 6.2 : 3.4);
-      speed.current = THREE.MathUtils.lerp(speed.current, targetWalk, 1 - Math.exp(-12 * dt));
+      stepBike(bike, { throttle: 0, brake: false, rearBrake: false, steer: 0 }, env, dt);
+      ride.braking = false;
     }
 
+    if (mounted.current) speed.current = bike.v;
+    else {
+      speed.current = THREE.MathUtils.lerp(speed.current, go * (k['shift'] ? 6.2 : 3.4), 1 - Math.exp(-12 * dt));
+      yaw.current += steer * 2.6 * dt;
+    }
     const absMs = Math.abs(speed.current);
-    if (!mounted.current || absMs > 0.25) {
-      const dirSign = speed.current >= 0 ? 1 : -1;
-      yaw.current += steer * (mounted.current ? 2.0 * dirSign : 2.6) * grip * dt;
-    }
 
-    lean.current = THREE.MathUtils.lerp(lean.current, mounted.current && absMs > 0.5 ? steer * 0.24 : 0, dt * 8);
-    // Natural wheelie on acceleration + nose-dive on hard braking (Space)
-    const targetPitch = mounted.current
-      ? brake && absMs > 2
-        ? -0.14
-        : k['shift'] && speed.current > 6
-          ? 0.26
-          : throttle > 0 && absMs < 14
-            ? 0.05
-            : 0
+    f.tilt = THREE.MathUtils.damp(f.tilt, ride.down > 0.9 ? 1.32 * f.side : 0, ride.down > 0.9 ? 9 : 5, dt);
+    // Road texture through the suspension: smooth on tarmac, rough on earth
+    const rough = ride.surface === 'asphalt' ? 0.0012 : ride.surface === 'paving' ? 0.003 : 0.006;
+    const bump = mounted.current && !ride.down
+      ? (Math.sin(state.clock.elapsedTime * 41) + Math.sin(state.clock.elapsedTime * 67.3)) * Math.min(rough * 3, absMs * rough * 0.4) + (bike.engineOn ? Math.sin(state.clock.elapsedTime * 90) * 0.0008 : 0)
       : 0;
-    wheelie.current = THREE.MathUtils.lerp(wheelie.current, targetPitch, dt * 7);
-
-    // Subtle cobblestone / pothole road suspension vibration
-    const bump = mounted.current && absMs > 0.5 ? Math.sin(state.clock.elapsedTime * 28) * Math.min(0.025, absMs * 0.002) : 0;
-
-    if (tiltRef.current) {
-      tiltRef.current.rotation.z = lean.current;
-      tiltRef.current.rotation.x = wheelie.current;
-      tiltRef.current.position.y = bump;
+    const roll = mounted.current ? bike.lean + f.tilt : 0;
+    const nod = mounted.current && !ride.down ? bike.pitch : 0;
+    if (tiltRef.current) tiltRef.current.rotation.set(nod, 0, roll);
+    if (tiltRef.current) tiltRef.current.position.y = -0.72 + bump;
+    if (bikeTiltRef.current) {
+      bikeTiltRef.current.rotation.set(nod, 0, mounted.current ? roll : 0.15);
+      bikeTiltRef.current.position.y = -0.72 + bump;
     }
 
     const nx = pos.current.x - Math.sin(yaw.current) * speed.current * dt;
     const nz = pos.current.z - Math.cos(yaw.current) * speed.current * dt;
 
-    // Collide with OSM buildings
-    // A step that leads out of a wall is always allowed, so nobody gets stuck
-    const stuck = hitsBuilding(pos.current.x, pos.current.z, buildings, 0.55) || hitsMonument(pos.current.x, pos.current.z);
-    let blocked = !stuck && (hitsBuilding(nx, nz, buildings, 0.55) || hitsMonument(nx, nz));
-
-    // Collide with Interactive Newari Home walls (only open doorway lets you enter!)
     const { minX, maxX, minZ, maxZ, doorX, doorHalfW } = HOME_BOUNDS;
-    const wasInside =
+    const wasInside = hasHome &&
       pos.current.x > minX + 0.2 && pos.current.x < maxX - 0.2 &&
       pos.current.z > minZ + 0.2 && pos.current.z < maxZ - 0.2;
-    const wantInside = nx > minX - 0.35 && nx < maxX + 0.35 && nz > minZ - 0.35 && nz < maxZ + 0.35;
-    const inDoorway = Math.abs(nx - doorX) < doorHalfW - 0.2;
 
-    if (!blocked) {
-      if (mounted.current && wantInside) {
-        // Park motorcycle outside the home!
-        blocked = true;
-      } else if (!wasInside && wantInside) {
-        // Trying to enter from outside: only allow through OPEN front door
-        const enteringFront = pos.current.z >= maxZ - 0.1;
-        if (!(enteringFront && inDoorway && homeRef.current.doorOpen)) {
-          blocked = true;
+    /** Walls of the walk-in home: the only way in is the open front door */
+    const homeBlocks = (x: number, z: number) => {
+      if (!hasHome) return false;
+      const wantInside = x > minX - 0.35 && x < maxX + 0.35 && z > minZ - 0.35 && z < maxZ + 0.35;
+      const inDoorway = Math.abs(x - doorX) < doorHalfW - 0.2 && homeRef.current.doorOpen;
+      if (mounted.current) return wantInside;
+      if (!wasInside) return wantInside && !(pos.current.z >= maxZ - 0.1 && inDoorway);
+      if (floorY.current < 1.2) return z < minZ + 0.45 || x < minX + 0.45 || x > maxX - 0.45 || (z > maxZ - 0.45 && !inDoorway);
+      return floorY.current >= 2.2 && (x < minX + 0.4 || x > maxX - 0.4 || z < minZ + 0.4 || z > maxZ + 1.35);
+    };
+    // A step that leads out of a wall is always allowed, so nobody gets stuck
+    const stuck = hitsBuilding(pos.current.x, pos.current.z, buildings, 0.55) || hitsMonument(pos.current.x, pos.current.z);
+    const solid = (x: number, z: number) => (!stuck && (hitsBuilding(x, z, buildings, 0.55) || hitsMonument(x, z))) || homeBlocks(x, z);
+
+    /** Injury and spectacle in proportion to how hard the hit was, in m/s */
+    const impact = (force: number, what: string, fine = 0) => {
+      const now = state.clock.elapsedTime;
+      if (force < 2.2 || now - f.hitAt < 0.5) return;
+      f.hitAt = now;
+      soundEngine.crash(Math.min(1, force / 14));
+      ride.shake = Math.min(1, force / 11);
+      if (mounted.current && !ride.wet) ride.sparksAt = Math.round(Math.min(26, force * 2));
+      const damage = Math.round(Math.pow(force - 2, 1.5) * 1.6);
+      if (mounted.current && force > 6.5 && !ride.down) goDown(bike.lean || Math.random() - 0.5, damage, what, fine);
+      else if (damage > 0 || fine) onCrash(damage, what, fine);
+    };
+
+    let mx = nx;
+    let mz = nz;
+    if (solid(nx, nz)) {
+      // Find which way the wall faces from the open space around the point of contact
+      let wx = 0;
+      let wz = 0;
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        if (!solid(nx + Math.cos(a) * 0.7, nz + Math.sin(a) * 0.7)) { wx += Math.cos(a); wz += Math.sin(a); }
+      }
+      const wl = Math.hypot(wx, wz);
+      const vx = (nx - pos.current.x) / dt;
+      const vz = (nz - pos.current.z) / dt;
+      mx = pos.current.x;
+      mz = pos.current.z;
+      if (wl > 0.01) {
+        wx /= wl;
+        wz /= wl;
+        const into = Math.max(0, -(vx * wx + vz * wz));
+        const sx = vx + wx * into;
+        const sz = vz + wz * into;
+        const along = Math.hypot(sx, sz);
+        // Scrape along the wall with what is left of the speed
+        if (!solid(pos.current.x + sx * dt, pos.current.z + sz * dt)) {
+          mx = pos.current.x + sx * dt;
+          mz = pos.current.z + sz * dt;
         }
-      } else if (wasInside && floorY.current < 1.2) {
-        // Inside ground floor: keep inside back/side walls, allow exiting only via open door
-        const hitBack = nz < minZ + 0.45;
-        const hitSide = nx < minX + 0.45 || nx > maxX - 0.45;
-        const hitFront = nz > maxZ - 0.45 && !(inDoorway && homeRef.current.doorOpen);
-        if (hitBack || hitSide || hitFront) blocked = true;
-      } else if (wasInside && floorY.current >= 2.2) {
-        // Upstairs: allow stepping out onto balcony, block outside edges
-        if (nx < minX + 0.4 || nx > maxX - 0.4 || nz < minZ + 0.4 || nz > maxZ + 1.35) {
-          blocked = true;
+        if (mounted.current) {
+          const keep = along * (1 - Math.min(0.9, into * 0.06));
+          bike.v = into > along * 2.5 ? -Math.min(1.2, into * 0.12) : Math.sign(bike.v || 1) * keep;
+          if (along > 1 && bike.v > 0) {
+            const want = Math.atan2(-sx, -sz);
+            yaw.current += Math.atan2(Math.sin(want - yaw.current), Math.cos(want - yaw.current)) * Math.min(1, dt * 7);
+          }
         }
+        impact(mounted.current ? into : 0, 'You hit a wall');
+      } else if (mounted.current) bike.v = 0;
+    }
+
+    // Other road users, people, cows and the parked bike
+    // Test at the end of the bike that is leading, so the wheel does not sink into things
+    const nose = mounted.current ? Math.sign(speed.current) * 0.55 : 0;
+    const reach = mounted.current ? 0.5 : 0.28;
+    for (const a of agents) {
+      if (a === playerAgent) continue;
+      const dx = mx + nose * -Math.sin(yaw.current) - a.x;
+      const dz = mz + nose * -Math.cos(yaw.current) - a.z;
+      if (Math.abs(dx) > 4 || Math.abs(dz) > 4) continue;
+      const along = dx * a.fx + dz * a.fz;
+      const across = dx * a.fz - dz * a.fx;
+      const px2 = a.halfLen + reach - Math.abs(along);
+      const pz2 = a.halfWidth + reach - Math.abs(across);
+      if (px2 <= 0 || pz2 <= 0) continue;
+      // Push out through the nearest side
+      const s1 = Math.sign(along) || 1;
+      const s2 = Math.sign(across) || 1;
+      const ox = px2 < pz2 ? a.fx * s1 : a.fz * s2;
+      const oz = px2 < pz2 ? a.fz * s1 : -a.fx * s2;
+      const depth = Math.min(px2, pz2);
+      const pvx = -Math.sin(yaw.current) * speed.current;
+      const pvz = -Math.cos(yaw.current) * speed.current;
+      const force = Math.max(0, -((pvx - a.fx * a.v) * ox + (pvz - a.fz * a.v) * oz));
+      const push = Math.min(depth, 3 * dt);
+      if (!solid(mx + ox * push, mz + oz * push)) { mx += ox * push; mz += oz * push; }
+      if (force > 0.8) {
+        const person = a.kind === 'person';
+        if (mounted.current || force > 5) a.onHit?.(-ox, -oz, force);
+        if (!mounted.current) {
+          // On foot only what the other one brings can hurt you
+          impact(Math.max(0, force - absMs), 'You were hit by traffic');
+          continue;
+        }
+        bike.v *= person ? 0.55 : Math.max(0, 1 - force / (Math.abs(bike.v) + 0.5));
+        impact(person ? force * 0.55 : force, person ? 'You knocked someone over' : a.v > 0.5 ? 'You collided with traffic' : 'You rode into something solid', person ? 100 : 0);
       }
     }
+    pos.current.x = mx;
+    pos.current.z = mz;
 
-    if (!blocked) {
-      pos.current.x = nx;
-      pos.current.z = nz;
-    } else {
-      speed.current *= -0.15;
-    }
+    Object.assign(ride, { x: mx, z: mz, yaw: yaw.current, mounted: mounted.current, headlight: headlightOn });
+    Object.assign(playerAgent, {
+      x: mx, z: mz, v: absMs, halfLen: mounted.current ? 1 : 0.3, halfWidth: mounted.current ? 0.4 : 0.3,
+      fx: -Math.sin(yaw.current) * (speed.current < 0 ? -1 : 1), fz: -Math.cos(yaw.current) * (speed.current < 0 ? -1 : 1)
+    });
 
     playerMotion.x = pos.current.x;
     playerMotion.y = floorY.current + 0.72;
@@ -410,6 +619,11 @@ export const PlayerBike = memo(function PlayerBike({
       visualRef.current.position.copy(pos.current);
       visualRef.current.rotation.y = yaw.current;
     }
+    if (bikeRef.current) {
+      if (mounted.current) bikeRef.current.position.copy(pos.current);
+      else bikeRef.current.position.set(parked.x, 0.72, parked.z);
+      bikeRef.current.rotation.y = mounted.current ? yaw.current : parked.yaw;
+    }
     focus.current.x = pos.current.x;
     focus.current.z = pos.current.z;
     if (body) {
@@ -418,15 +632,14 @@ export const PlayerBike = memo(function PlayerBike({
     }
 
     const kmh = Math.round(absMs * 3.6);
-    const gear = !mounted.current ? 0 : kmh < 2 ? 0 : Math.min(5, Math.floor(kmh / 18) + 1);
-    const rpm = !mounted.current ? 0 : gear === 0 ? 900 : Math.min(6500, 1800 + ((kmh % 18) / 18) * 4400);
-    soundEngine.updateEngine(rpm, mounted.current, throttle > 0);
+    soundEngine.update({ bike, mounted: mounted.current, rain: ride.wet, braking: ride.braking });
 
     // Roll wheels forward cleanly around local X axis
     if (mounted.current) {
       const spin = (speed.current * dt) / 0.333;
       if (frontWheelRef.current) frontWheelRef.current.rotation.x -= spin;
-      if (rearWheelRef.current) rearWheelRef.current.rotation.x -= spin;
+      // A locked rear wheel stops turning, which is what leaves the mark
+      if (rearWheelRef.current && !(k[' '] && bike.skid > 0.2)) rearWheelRef.current.rotation.x -= spin;
     }
 
     if (camera instanceof THREE.PerspectiveCamera) {
@@ -465,8 +678,17 @@ export const PlayerBike = memo(function PlayerBike({
       camera.lookAt(camLookAt.current);
     }
 
+    if (activeRef.current && (ride.shake > 0.01 || absMs > 14)) {
+      ride.shake *= Math.exp(-4.5 * dt);
+      const amp = calm.current ? 0 : ride.shake * 0.16 + (mounted.current ? Math.max(0, absMs - 14) * 0.0006 : 0);
+      camera.position.x += (Math.random() - 0.5) * amp;
+      camera.position.y += (Math.random() - 0.5) * amp;
+    }
+
     if (spotRef.current) {
-      spotRef.current.target.position.set(px - Math.sin(yaw.current) * 16, py, pz - Math.cos(yaw.current) * 16);
+      const from = bikeRef.current!;
+      const by = from.rotation.y;
+      spotRef.current.target.position.set(from.position.x - Math.sin(by) * 16, 0.2, from.position.z - Math.cos(by) * 16);
       spotRef.current.target.updateMatrixWorld();
     }
 
@@ -511,8 +733,11 @@ export const PlayerBike = memo(function PlayerBike({
       onPins(decluttered);
       onTelemetry({
         speedKmh: kmh,
-        rpm,
-        gear,
+        rpm: mounted.current ? Math.round(bike.rpm) : 0,
+        gear: mounted.current ? bike.gear : 0,
+        fuel: Math.round(bike.fuel * 10) / 10,
+        engineOn: bike.engineOn,
+        indicator: mounted.current ? ride.indicator : 0,
         mounted: mounted.current,
         floorY: floorY.current,
         playerX: px,
@@ -532,8 +757,10 @@ export const PlayerBike = memo(function PlayerBike({
       <RigidBody ref={bodyRef} type="kinematicPosition" position={[0, 0.72, 8]} colliders={false}>
         <CuboidCollider args={[0.45, 0.72, 1.05]} />
       </RigidBody>
-      <group ref={visualRef} position={[0, 0.72, 8]}>
-        <group ref={tiltRef}>
+      {/* Both groups lean about the point where the tyres touch the road */}
+      <group ref={bikeRef} position={[0, 0.72, 8]}>
+        <group ref={bikeTiltRef} position={[0, -0.72, 0]}>
+          <group position={[0, 0.72, 0]}>
           <spotLight
             ref={spotRef}
             position={[0, 0.45, -1.0]}
@@ -545,14 +772,20 @@ export const PlayerBike = memo(function PlayerBike({
           />
 
           {/* Detailed Bullet 350 Motorcycle (modular src/models/Vehicles.tsx) */}
-          <group ref={bikeMeshRef}>
             <BulletMotorcycle frontWheelRef={frontWheelRef} rearWheelRef={rearWheelRef} paint={bikeColor} />
+            <BikeLights on={headlightOn} haze={weatherMode === 'clear' ? dark * 0.12 : 0.06 + dark * 0.2} />
           </group>
+        </group>
+      </group>
+      <group ref={visualRef} position={[0, 0.72, 8]}>
+        <group ref={tiltRef} position={[0, -0.72, 0]}>
+          <group position={[0, 0.72, 0]}>
 
           {/* Custom Everyday Nepali Motorcycle Rider (proper seated, walking, kick & punch joints) */}
           <Suspense fallback={null}>
             <NepaliRider color={color} speedRef={speed} mountedRef={mounted} waveRef={waveRef} attackRef={attackRef} />
           </Suspense>
+          </group>
         </group>
       </group>
     </>

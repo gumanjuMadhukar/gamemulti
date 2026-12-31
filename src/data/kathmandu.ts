@@ -56,6 +56,9 @@ export const TIME_PRESETS: Record<
   night: { label: 'Night', sunPos: [0, 80, 0], env: 'night', lightInt: 0.35, ambInt: 0.25, fogColor: '#121826', night: true }
 };
 
+/** NPR per litre */
+export const FUEL_PRICE = 20;
+
 export const WEATHER_PRESETS: Record<
   WeatherMode,
   { label: string; fogNear: number; fogFar: number; rain: boolean; grip: number }

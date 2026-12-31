@@ -3,6 +3,7 @@ import { useTexture } from '@react-three/drei';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
 import { CityId, NEPAL_CITIES } from '../data/cities';
+import { FUEL_PRICE } from '../data/kathmandu';
 import { BuildingFootprint, HomeState, RoadSeg } from '../types';
 import { StreetLife } from './StreetLife';
 import { InteractiveHome } from './InteractiveHome';
@@ -10,9 +11,13 @@ import { CourtyardSocial } from './CourtyardSocial';
 import { BasantapurHeritage } from './BasantapurHeritage';
 import { StreetClutter } from './StreetClutter';
 import { PhysicsProps } from './PhysicsProps';
+import { PetrolPump } from './PetrolPump';
 import { CityBuildings, CityRoads } from './CityBuildings';
 import { StaticBatch } from './StaticBatch';
 import { hitsBuilding, hitsMonument } from '../utils/collision';
+import { CityMap, compactOsm, roadSegments } from '../utils/osm';
+import { ride } from '../utils/rideState';
+import { findPumpSite, indexRoads } from '../utils/streets';
 import { QualityPreset } from '../utils/quality';
 import { roofTileTexture, woodTexture } from '../utils/textures';
 
@@ -85,10 +90,11 @@ function StreetLamps({ roads, buildings, night }: { roads: RoadSeg[]; buildings:
   );
 }
 
-function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, onLoaded }: OSMWorldProps) {
+function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, onLoaded, onFailed }: OSMWorldProps) {
   const city = NEPAL_CITIES[cityId];
   const [roads, setRoads] = useState<RoadSeg[]>([]);
   const [buildings, setBuildings] = useState<BuildingFootprint[]>([]);
+  const [pump, setPump] = useState<{ x: number; z: number; rot: number } | null>(null);
   const [trees, setTrees] = useState<[number, number][]>([]);
 
   const [pavingDiff, pavingNorm, pavingRough, brickDiff, brickNorm, asphaltDiff, asphaltNorm] = useTexture([
@@ -119,66 +125,56 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
   const wood = useMemo(woodTexture, []);
 
   useEffect(() => {
-    const query = `[out:json][timeout:14];(way["highway"](around:${city.radius},${city.lat},${city.lon});way["building"](around:${city.radius - 30},${city.lat},${city.lon});node["natural"="tree"](around:${city.radius - 30},${city.lat},${city.lon}););out geom;`;
+    let stale = false;
     setRoads([]);
     setBuildings([]);
     setTrees([]);
-    fetch('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(query))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!data?.elements) return;
-        const mLat = 111132;
-        const mLon = 111320 * Math.cos((city.lat * Math.PI) / 180);
-        const rOut: RoadSeg[] = [];
-        const bOut: BuildingFootprint[] = [];
-        const tOut: [number, number][] = [];
-        const palette = city.buildingPalette;
+    setPump(null);
 
-        for (const el of data.elements) {
-          if (el.type === 'node' && el.tags?.natural === 'tree') {
-            tOut.push([(el.lon - city.lon) * mLon, -(el.lat - city.lat) * mLat]);
-            continue;
-          }
-          if (!el.geometry || el.geometry.length < 2) continue;
-          if (el.tags?.highway) {
-            const width = el.tags.highway === 'primary' || el.tags.highway === 'secondary' ? 7.5 : 5.2;
-            for (let i = 0; i < el.geometry.length - 1; i++) {
-              const a = el.geometry[i];
-              const b = el.geometry[i + 1];
-              const ax = (a.lon - city.lon) * mLon;
-              const az = -(a.lat - city.lat) * mLat;
-              const bx = (b.lon - city.lon) * mLon;
-              const bz = -(b.lat - city.lat) * mLat;
-              const len = Math.hypot(bx - ax, bz - az);
-              if (len < 1 || len > 160) continue;
-              rOut.push({ x: (ax + bx) / 2, z: (az + bz) / 2, len, rotY: Math.atan2(bx - ax, bz - az), width });
-            }
-          } else if (el.tags?.building && el.geometry.length >= 3 && bOut.length < 180) {
-            const pts: [number, number][] = el.geometry.map((pt: { lat: number; lon: number }) => [
-              (pt.lon - city.lon) * mLon,
-              -(pt.lat - city.lat) * mLat
-            ]);
-            let sx = 0, sz = 0;
-            for (const [px, pz] of pts) { sx += px; sz += pz; }
-            const cx = sx / pts.length;
-            const cz = sz / pts.length;
-            const levels = Number(el.tags['building:levels']) || (2 + (bOut.length % 4));
-            const h = levels * 3.4;
-            const inCourtyard = cityId === 'kathmandu' && cx > -16 && cx < 24 && cz > -16 && cz < 12;
-            // The square's own monuments are modelled by hand, so leave out footprints that overlap them or the spawn point
-            const overlaps = pts.some(([px, pz]) => hitsMonument(px, pz, 0.8)) || hitsBuilding(0, 8, [{ points: pts, cx, cz, h, color: '' }], 5);
-            if (!inCourtyard && !overlaps && Math.hypot(cx, cz) > 14) {
-              bOut.push({ points: pts, cx, cz, h, color: palette[bOut.length % palette.length] });
-            }
-          }
-        }
-        setRoads(rOut);
-        setBuildings(bOut);
-        setTrees(tOut.slice(0, 60));
-        onLoaded(rOut, bOut);
-      })
-      .catch(() => {});
-  }, [city, cityId, onLoaded]);
+    /** The map ships with the game. The live service is only a fallback, because it is often busy. */
+    const load = async (): Promise<CityMap> => {
+      try {
+        const local = await fetch(`/maps/${cityId}.json`);
+        if (local.ok) return await local.json();
+      } catch {
+        // Fall through to the live map
+      }
+      const query = `[out:json][timeout:14];(way["highway"](around:${city.radius},${city.lat},${city.lon});way["building"](around:${city.radius - 30},${city.lat},${city.lon});node["natural"="tree"](around:${city.radius - 30},${city.lat},${city.lon}););out geom;`;
+      const live = await fetch('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(query));
+      if (!live.ok) throw new Error(`Map service answered ${live.status}`);
+      return compactOsm(await live.json(), city.lat, city.lon);
+    };
+
+    load().then((map) => {
+      if (stale) return;
+      const roadsOut: RoadSeg[] = roadSegments(map);
+      const all: BuildingFootprint[] = [];
+      map.b.forEach(([levels, ...flat], i) => {
+        const points: [number, number][] = [];
+        for (let k = 0; k + 1 < flat.length; k += 2) points.push([flat[k], flat[k + 1]]);
+        const cx = points.reduce((s, p) => s + p[0], 0) / points.length;
+        const cz = points.reduce((s, p) => s + p[1], 0) / points.length;
+        const b = { points, cx, cz, h: (levels || 2 + (i % 4)) * 3.4, color: city.buildingPalette[i % city.buildingPalette.length] };
+        const inCourtyard = cityId === 'kathmandu' && cx > -16 && cx < 24 && cz > -16 && cz < 12;
+        // The square's own monuments are modelled by hand, so leave out footprints that overlap them or the spawn point
+        const overlaps = points.some(([px, pz]) => hitsMonument(px, pz, 0.8)) || hitsBuilding(0, 8, [b], 5);
+        if (!inCourtyard && !overlaps && Math.hypot(cx, cz) > 14) all.push(b);
+      });
+      // Nearest first, so the part of town around the square is always complete
+      const buildingsOut = all.sort((a, b) => Math.hypot(a.cx, a.cz) - Math.hypot(b.cx, b.cz)).slice(0, 180);
+      const treesOut: [number, number][] = [];
+      for (let k = 0; k + 1 < map.t.length && treesOut.length < 60; k += 2) treesOut.push([map.t[k], map.t[k + 1]]);
+
+      indexRoads(roadsOut);
+      ride.pump = findPumpSite(roadsOut, all);
+      setRoads(roadsOut);
+      setBuildings(buildingsOut);
+      setTrees(treesOut);
+      setPump(ride.pump);
+      onLoaded(roadsOut, buildingsOut);
+    }).catch(() => { if (!stale) onFailed(); });
+    return () => { stale = true; };
+  }, [city, cityId, onLoaded, onFailed]);
 
   return (
     <group>
@@ -208,10 +204,11 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
         <CourtyardSocial shakingHands={shakingHands} />
       </Suspense>
       <StreetClutter roads={roads} trees={trees} />
+      {pump && <PetrolPump {...pump} price={FUEL_PRICE} night={night} />}
       <PhysicsProps />
       <BasantapurHeritage brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} wood={wood} />
       <Suspense fallback={null}>
-        <StreetLife roads={roads} buildings={buildings} people={quality.pedestrians} vehicles={quality.vehicles} />
+        <StreetLife roads={roads} buildings={buildings} people={quality.pedestrians} vehicles={quality.vehicles} night={night} />
       </Suspense>
     </group>
   );
@@ -226,6 +223,7 @@ interface OSMWorldProps {
   night: number;
   wet: boolean;
   onLoaded: (roads: RoadSeg[], buildings: BuildingFootprint[]) => void;
+  onFailed: () => void;
 }
 
 export const OSMWorld = memo(function OSMWorld(props: OSMWorldProps) {

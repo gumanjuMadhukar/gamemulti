@@ -5,18 +5,21 @@ import { EffectComposer, Bloom, BrightnessContrast, HueSaturation, N8AO, SMAA, T
 import { ToneMappingMode } from 'postprocessing';
 import { soundEngine } from './audio/soundEngine';
 import { CityId, NEPAL_CITIES } from './data/cities';
-import { LANDMARKS } from './data/kathmandu';
+import { FUEL_PRICE, LANDMARKS } from './data/kathmandu';
 import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
 import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { OSMWorld } from './scene/OSMWorld';
 import { isTyping, PlayerBike } from './scene/PlayerBike';
 import { RemotePlayers } from './scene/RemotePlayers';
+import { RideEffects } from './scene/RideEffects';
 import { HUD } from './components/HUD';
 import { GaragePanel, GarageUpgrades } from './components/GaragePanel';
 import { LoginOverlay } from './components/LoginOverlay';
 import { RoomPanel } from './components/RoomPanel';
 import { initialQuality, QUALITY, QualityLevel, saveQuality } from './utils/quality';
+import { TANK_LITRES } from './utils/bikeSim';
+import { ride } from './utils/rideState';
 import { loadProgress, saveProgress } from './utils/storage';
 import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from './types';
 
@@ -62,6 +65,7 @@ export default function App() {
     gripLevel: initialSave.gripLevel,
     bikeColor: initialSave.bikeColor
   });
+  const [respawnKey, setRespawnKey] = useState(0);
   const [riderColor, setRiderColor] = useState('#7f1d1d');
   const focusRef = useRef({ x: 0, z: 8 });
   const [joined, setJoined] = useState(false);
@@ -101,6 +105,9 @@ export default function App() {
     weatherMode: 'clear',
     cameraMode: 'chase',
     headlightOn: false,
+    fuel: initialSave.fuel,
+    engineOn: true,
+    indicator: 0,
     soundOn: true,
     nearTempleFast: false,
     toast: '',
@@ -126,6 +133,10 @@ export default function App() {
     micActive: false
   });
 
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+  useEffect(() => { ride.bike.fuel = initialSave.fuel; }, [initialSave]);
+
   // Auto-save progress to localStorage whenever progression changes
   useEffect(() => {
     saveProgress({
@@ -141,9 +152,10 @@ export default function App() {
       bestRaceSec: null,
       engineLevel: upgrades.engineLevel,
       gripLevel: upgrades.gripLevel,
-      bikeColor: upgrades.bikeColor
+      bikeColor: upgrades.bikeColor,
+      fuel: hud.fuel
     });
-  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId, upgrades.engineLevel, upgrades.gripLevel, upgrades.bikeColor]);
+  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId, hud.fuel, upgrades.engineLevel, upgrades.gripLevel, upgrades.bikeColor]);
 
   // Race timer tick
   useEffect(() => {
@@ -182,6 +194,9 @@ export default function App() {
       targetDist: number;
       targetBearingDeg: number;
       prompt: string;
+      fuel: number;
+      engineOn: boolean;
+      indicator: HudState['indicator'];
     }) => {
       hudPosRef.current.x = t.playerX;
       hudPosRef.current.z = t.playerZ;
@@ -320,11 +335,7 @@ export default function App() {
         if (Math.hypot(msg.x - me.x, msg.z - me.z) < 3.5) {
           setHud((p) => {
             const dmg = msg.kind === 'kick' ? 18 : 12;
-            const nextHp = p.hp - dmg;
-            if (nextHp <= 0) {
-              return { ...p, hp: 100, toast: `Knocked down by ${msg.name}! Respawned HP 100` };
-            }
-            return { ...p, hp: nextHp, toast: `${msg.name} hit you with a ${msg.kind}! (-${dmg} HP)` };
+            return { ...p, hp: Math.max(0, p.hp - dmg), toast: `${msg.name} hit you with a ${msg.kind}! (-${dmg} HP)` };
           });
         }
       };
@@ -410,6 +421,44 @@ export default function App() {
     });
   }, []);
 
+  const handleCrash = useCallback((damage: number, message: string, fine = 0) => {
+    setHud((p) => ({
+      ...p,
+      hp: Math.max(0, p.hp - damage),
+      npr: Math.max(0, p.npr - fine),
+      toast: [message, damage && `-${damage} health`, fine && `NPR ${fine} compensation paid`].filter(Boolean).join(' · ')
+    }));
+  }, []);
+
+  // No health left: treated at hospital, then back at the start
+  useEffect(() => {
+    if (hud.hp > 0) return;
+    setRespawnKey((n) => n + 1);
+    setHud((p) => ({ ...p, hp: 100, npr: Math.max(0, p.npr - 150), toast: 'Treated at Bir Hospital · NPR 150. Ride safely.' }));
+  }, [hud.hp]);
+
+  const handleRefuel = useCallback(() => {
+    const { bike } = ride;
+    const room = TANK_LITRES - bike.fuel;
+    let litres = Math.min(room, hudRef.current.npr / FUEL_PRICE);
+    let cost = Math.round(litres * FUEL_PRICE);
+    let toast = `${litres.toFixed(1)} L petrol · NPR ${cost}`;
+    if (litres < 1 && bike.fuel < 1) {
+      // Nobody should be stranded for good
+      litres = 1;
+      cost = 0;
+      toast = 'No money? The attendant gives you 1 litre. Collect coins and come back.';
+    }
+    if (litres < 0.1) return showToast('Not enough NPR for petrol');
+    bike.fuel = Math.min(TANK_LITRES, bike.fuel + litres);
+    bike.engineOn = true;
+    soundEngine.chime(520);
+    setHud((p) => ({ ...p, npr: Math.max(0, p.npr - cost), fuel: Math.round(bike.fuel * 10) / 10 }));
+    showToast(toast);
+  }, [showToast]);
+
+  const handleMapFailed = useCallback(() => showToast('The city map could not be loaded. Check your connection.'), [showToast]);
+
   const handleShakeHands = useCallback((name: string) => {
     soundEngine.chime(620);
     setHud((prev) => ({
@@ -445,7 +494,7 @@ export default function App() {
   const handleSelectCity = useCallback((cityId: CityId) => {
     setHud((p) => ({ ...p, cityId, areaName: NEPAL_CITIES[cityId].subtitle, osmRoads: 0, osmBuildings: 0 }));
     setCoins(makeCoins());
-    showToast(`Loading real OpenStreetMap for ${NEPAL_CITIES[cityId].name}...`);
+    showToast(`Riding to ${NEPAL_CITIES[cityId].name}`);
   }, [showToast]);
 
   const handleSelectMode = useCallback((gameMode: GameMode) => {
@@ -495,6 +544,7 @@ export default function App() {
             night={NIGHT_GLOW[hud.timeMode]}
             wet={hud.weatherMode === 'rain'}
             onLoaded={handleOsmLoaded}
+            onFailed={handleMapFailed}
           />
           <PlayerBike
             active={joined}
@@ -503,6 +553,9 @@ export default function App() {
             cameraMode={hud.cameraMode}
             weatherMode={hud.weatherMode}
             headlightOn={hud.headlightOn}
+            dark={NIGHT_GLOW[hud.timeMode]}
+            hasHome={hud.cityId === 'kathmandu'}
+            respawnKey={respawnKey}
             targetId={hud.targetId}
             buildings={buildings}
             homeState={homeState}
@@ -513,6 +566,8 @@ export default function App() {
             onBuy={handleBuy}
             onShakeHands={handleShakeHands}
             onAttack={handleAttack}
+            onCrash={handleCrash}
+            onRefuel={handleRefuel}
             onTelemetry={handleTelemetry}
             onPins={setPins}
             onToast={showToast}
@@ -520,6 +575,7 @@ export default function App() {
           <RemotePlayers players={remotePlayers} localX={hud.playerX} localZ={hud.playerZ} />
         </Physics>
 
+        <RideEffects light={1 - NIGHT_GLOW[hud.timeMode] * 1.1} wet={hud.weatherMode === 'rain'} />
         <MissionObjects
           gameMode={hud.gameMode}
           coins={coins}

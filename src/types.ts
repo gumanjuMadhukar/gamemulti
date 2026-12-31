@@ -11,6 +11,8 @@ export interface RoadSeg {
   len: number;
   rotY: number;
   width: number;
+  /** Open to motor traffic, not a footpath or steps */
+  drivable: boolean;
 }
 
 export interface BuildingFootprint {
@@ -71,6 +73,11 @@ export interface HudState {
   weatherMode: WeatherMode;
   cameraMode: CameraMode;
   headlightOn: boolean;
+  /** Litres left in the tank */
+  fuel: number;
+  engineOn: boolean;
+  /** -1 left, 1 right, 2 hazard */
+  indicator: -1 | 0 | 1 | 2;
   soundOn: boolean;
   nearTempleFast: boolean;
   toast: string;

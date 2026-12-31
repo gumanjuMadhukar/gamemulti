@@ -14,6 +14,8 @@ export interface SaveProgress {
   engineLevel: number;
   gripLevel: number;
   bikeColor: string;
+  /** Litres in the tank */
+  fuel: number;
 }
 
 const KEY = 'yatra.kathmandu.save.v1';
@@ -31,7 +33,8 @@ export const DEFAULT_SAVE: SaveProgress = {
   bestRaceSec: null,
   engineLevel: 1,
   gripLevel: 1,
-  bikeColor: '#14532d'
+  bikeColor: '#14532d',
+  fuel: 9
 };
 
 export function loadProgress(): SaveProgress {

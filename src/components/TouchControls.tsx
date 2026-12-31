@@ -32,7 +32,7 @@ export function TouchControls() {
         <HoldBtn label="Horn" k="h" className="tc-mini" />
       </div>
       <div className="tc-right">
-        <HoldBtn label="■" k=" " className="tc-brake" />
+        <HoldBtn label="■" k="s" className="tc-brake" />
         <HoldBtn label="▲" k="w" className="tc-gas" />
       </div>
     </div>

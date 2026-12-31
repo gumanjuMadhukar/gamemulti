@@ -230,7 +230,7 @@ kbd {
 
 .gauge { position: relative; width: 204px; height: 170px; }
 .gauge::before { content: ""; position: absolute; left: 0; top: 0; width: 204px; height: 204px; border-radius: 50%; background: radial-gradient(circle, rgba(13, 17, 19, 0.78) 55%, transparent 71%); clip-path: inset(0 0 34px 0); }
-.gauge svg { position: absolute; inset: 0; width: 100%; }
+.gauge > svg { position: absolute; inset: 0; width: 100%; }
 .gauge circle { fill: none; stroke-width: 6; }
 .g-track { stroke: rgba(255, 255, 255, 0.2); }
 .g-red { stroke: rgba(226, 72, 58, 0.75); }
@@ -316,8 +316,29 @@ kbd {
 .remote-bubble { width: max-content; max-width: 200px; margin: 4px auto 0; padding: 6px 11px; background: var(--solid); border-radius: 4px; font-size: 13px; text-align: center; }
 
 /* ---------- Smaller screens ---------- */
-@media (max-width: 1240px) {
+.g-turn { position: absolute; top: 46px; color: rgba(255, 255, 255, 0.16); }
+.g-turn.left { left: 52px; }
+.g-turn.right { right: 52px; }
+.g-turn svg { display: block; }
+.g-turn.on { color: #5fd38a; animation: blink 0.72s steps(1) infinite; }
+.g-turn.on path { fill: currentColor; }
+@keyframes blink { 0%, 53% { opacity: 1; } 54%, 100% { opacity: 0.15; } }
+.g-fuel { position: absolute; left: 50%; bottom: -19px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 4px; background: var(--glass); color: var(--muted); }
+.g-fuel div { width: 86px; height: 5px; border-radius: 2px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.g-fuel i { display: block; height: 100%; background: #d9dcdd; }
+.g-fuel.low { color: #ffb84d; }
+.g-fuel.low i { background: #ffb84d; }
+.g-off { position: absolute; left: 50%; top: -18px; transform: translateX(-50%); padding: 3px 9px; border-radius: 4px; background: var(--danger); font-weight: 600; white-space: nowrap; }
+.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.controls div { display: flex; align-items: center; gap: 8px; }
+.controls dd { color: var(--muted); }
+.credit { font-size: 12px; color: var(--muted); }
+.credit a { color: inherit; }
+
+@media (max-width: 1540px) {
   .keys { display: none; }
+}
+@media (max-width: 1240px) {
   .heading { width: 230px; }
 }
 @media (max-width: 980px) {

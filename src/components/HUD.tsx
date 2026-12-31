@@ -3,6 +3,8 @@ import { CITY_LIST, CityId } from '../data/cities';
 import { LANDMARKS, TIME_PRESETS, WEATHER_PRESETS } from '../data/kathmandu';
 import { ChatMessage } from '../net/multiplayer';
 import { CameraMode, GameMode, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from '../types';
+import { TANK_LITRES } from '../utils/bikeSim';
+import { ride } from '../utils/rideState';
 import { QUALITY, QualityLevel } from '../utils/quality';
 import { Icon } from './Icon';
 import { TouchControls } from './TouchControls';
@@ -98,6 +100,17 @@ const MiniMap = memo(function MiniMap({ roads, x, z, yaw, targetId }: { roads: R
       c.fillStyle = lm.id === targetId ? '#ff7a3c' : '#d9dcdd';
       c.fill();
     }
+    if (ride.pump) {
+      c.translate(ride.pump.x, ride.pump.z);
+      c.rotate(-yaw);
+      c.fillStyle = '#e8b23a';
+      c.fillRect(-7, -7, 14, 14);
+      c.fillStyle = '#14181b';
+      c.font = '700 12px sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('P', 0, 1);
+    }
     c.restore();
     c.save();
     c.translate(MAP / 2, MAP * 0.6);
@@ -117,8 +130,8 @@ const MiniMap = memo(function MiniMap({ roads, x, z, yaw, targetId }: { roads: R
   return <canvas ref={ref} className="minimap" width={MAP * 2} height={MAP * 2} role="img" aria-label="Map of nearby streets" />;
 });
 
-/** Rev counter: a 240 degree sweep with the red line from 5,500 rpm */
-function Gauge({ kmh, rpm, gear, mounted }: { kmh: number; rpm: number; gear: number; mounted: boolean }) {
+/** Rev counter with speed, gear, fuel and warning lamps. The red line starts at 5,500 rpm. */
+function Gauge({ kmh, rpm, gear, mounted, fuel, engineOn, indicator }: Pick<HudState, 'rpm' | 'gear' | 'mounted' | 'fuel' | 'engineOn' | 'indicator'> & { kmh: number }) {
   const R = 74;
   const C = 2 * Math.PI * R;
   const SWEEP = 240 / 360;
@@ -140,6 +153,17 @@ function Gauge({ kmh, rpm, gear, mounted }: { kmh: number; rpm: number; gear: nu
         <span className="g-unit">km/h</span>
       </div>
       <span className="g-gear">{mounted ? gear || 'N' : 'On foot'}</span>
+      {mounted && (
+        <>
+          <span className={`g-turn left ${indicator === -1 || indicator === 2 ? 'on' : ''}`}><Icon name="turnLeft" size={20} /></span>
+          <span className={`g-turn right ${indicator === 1 || indicator === 2 ? 'on' : ''}`}><Icon name="turnRight" size={20} /></span>
+          <div className={`g-fuel ${fuel < 2.5 ? 'low' : ''}`} role="img" aria-label={`Fuel ${fuel.toFixed(1)} of ${TANK_LITRES} litres`}>
+            <Icon name="fuel" size={14} />
+            <div><i style={{ width: `${(fuel / TANK_LITRES) * 100}%` }} /></div>
+          </div>
+          {!engineOn && <span className="g-off">{fuel > 0 ? 'Engine off' : 'No petrol'}</span>}
+        </>
+      )}
     </div>
   );
 }
@@ -286,6 +310,15 @@ export function HUD({
           <Segment label="Time of day" value={state.timeMode} onPick={onTimeChange} items={TIME_ORDER.map((id) => ({ id, label: TIME_PRESETS[id].label.replace(' Hour', '') }))} />
           <Segment label="Weather" value={state.weatherMode} onPick={onWeatherChange} items={[{ id: 'clear', label: 'Clear' }, { id: 'rain', label: 'Rain' }, { id: 'mist', label: 'Mist' }]} />
           <Segment label="Graphics" value={quality} onPick={onQuality} items={(Object.keys(QUALITY) as QualityLevel[]).map((id) => ({ id, label: QUALITY[id].label }))} />
+          <div className="field">
+            <h4>More controls</h4>
+            <dl className="controls">
+              {([['Shift', 'Full throttle'], ['Space', 'Lock rear wheel'], ['Z', 'Signal left'], ['X', 'Signal right'], ['H', 'Horn'], ['E', 'Get on or off'], ['V', 'Hazard lights'], ['I', 'Engine on or off'], ['L', 'Headlight'], ['N', 'Namaste'], ['J', 'Punch'], ['K', 'Kick']] as const).map(([k, what]) => (
+                <div key={k}><dt><kbd>{k}</kbd></dt><dd>{what}</dd></div>
+              ))}
+            </dl>
+          </div>
+          <p className="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a></p>
         </aside>
       )}
 
@@ -308,9 +341,20 @@ export function HUD({
         <div className="keys">
           <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>{state.mounted ? 'Ride' : 'Walk'}</span>
           <span><kbd>E</kbd>{state.mounted ? 'Get off' : 'Get on'}</span>
-          <span><kbd>J</kbd>Punch</span>
-          <span><kbd>K</kbd>Kick</span>
-          <span><kbd>H</kbd>Horn</span>
+          {state.mounted ? (
+            <>
+              <span><kbd>Shift</kbd>Full throttle</span>
+              <span><kbd>Space</kbd>Skid</span>
+              <span><kbd>Z</kbd><kbd>X</kbd>Signal</span>
+              <span><kbd>H</kbd>Horn</span>
+            </>
+          ) : (
+            <>
+              <span><kbd>Shift</kbd>Run</span>
+              <span><kbd>J</kbd>Punch</span>
+              <span><kbd>K</kbd>Kick</span>
+            </>
+          )}
         </div>
       </section>
 
@@ -337,7 +381,7 @@ export function HUD({
             <button type="submit" aria-label="Send message"><Icon name="send" /></button>
           </form>
         </div>
-        <Gauge kmh={state.speedKmh} rpm={state.rpm} gear={state.gear} mounted={state.mounted} />
+        <Gauge kmh={state.speedKmh} rpm={state.rpm} gear={state.gear} mounted={state.mounted} fuel={state.fuel} engineOn={state.engineOn} indicator={state.indicator} />
       </section>
     </div>
   );

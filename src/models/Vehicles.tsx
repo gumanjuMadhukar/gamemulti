@@ -64,8 +64,8 @@ function Fender({ z, from, to, color }: { z: number; from: number; to: number; c
 export function BulletMotorcycle({
   frontWheelRef, rearWheelRef, paint = '#16241c'
 }: {
-  frontWheelRef?: React.RefObject<THREE.Group>;
-  rearWheelRef?: React.RefObject<THREE.Group>;
+  frontWheelRef?: React.Ref<THREE.Group>;
+  rearWheelRef?: React.Ref<THREE.Group>;
   paint?: string;
 }) {
   const tank = useMemo(() => {

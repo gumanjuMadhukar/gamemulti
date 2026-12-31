@@ -1,4 +1,4 @@
-import { BuildingFootprint } from '../types';
+import type { BuildingFootprint } from '../types';
 
 /** Monuments as circles: [x, z, radius] */
 const MONUMENTS: [number, number, number][] = [
