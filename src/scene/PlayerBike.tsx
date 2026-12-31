@@ -69,7 +69,7 @@ function getNearestInteract(px: number, py: number, pz: number, homeState: HomeS
     return { id: 'greetGuest', prompt: '[F] Shake Hands / Greet Rina' };
   }
   if (py < 1.5 && dist(SOCIAL_SPOTS.hostInside.x, 0, SOCIAL_SPOTS.hostInside.z) < 3.0) {
-    return { id: 'greetHost', prompt: '[F] Namaste / Greet Aama' };
+    return { id: 'greetHost', prompt: '[F] Sit with Aama & Have Coffee · [G] Talk' };
   }
   const cityPrompt = getCityServicePrompt(px, pz);
   if (cityPrompt) return { id: 'cityService', prompt: cityPrompt };
@@ -164,6 +164,7 @@ export const PlayerBike = memo(function PlayerBike({
   const waveRef = useRef(0);
   const attackRef = useRef<'' | 'punch' | 'kick'>('');
   const attackTimer = useRef(0);
+  const sitting = useRef(false);
   const camOrbitYaw = useRef(0);
   const dragging = useRef(false);
   const lastMouseX = useRef(0);
@@ -277,6 +278,9 @@ export const PlayerBike = memo(function PlayerBike({
         soundEngine.chime(620);
         onToast('Namaste! नमस्ते!');
       }
+      if (k === 'w' || k === 's' || k === 'e') {
+        if (sitting.current) sitting.current = false;
+      }
       if (k === 'f') {
         const hit = getNearestInteract(pos.current.x, floorY.current, pos.current.z, homeRef.current);
         if (hit.id === 'refuel') {
@@ -306,8 +310,15 @@ export const PlayerBike = memo(function PlayerBike({
           waveRef.current = 1.6;
           onShakeHands(SOCIAL_SPOTS.localGuest.name);
         } else if (hit.id === 'greetHost') {
+          sitting.current = !sitting.current;
           waveRef.current = 1.6;
+          soundEngine.chime(660);
           onShakeHands(SOCIAL_SPOTS.hostInside.name);
+          onToast(
+            sitting.current
+              ? 'Sitting with Aama — "बसिहाल बाबु, तातो कफी खाउ!" (+Coffee! Press W to stand)'
+              : 'Stood up from the cushion'
+          );
         } else if (hit.id === 'cityService') {
           window.dispatchEvent(new CustomEvent('yatra:city-interact', { detail: { key: 'f', x: pos.current.x, z: pos.current.z } }));
         }
@@ -316,6 +327,10 @@ export const PlayerBike = memo(function PlayerBike({
         const hit = getNearestInteract(pos.current.x, floorY.current, pos.current.z, homeRef.current);
         if (hit.id === 'buyChiya') {
           onBuy('momo');
+        } else if (hit.id === 'greetHost') {
+          waveRef.current = 1.6;
+          soundEngine.chime(620);
+          onToast('Aama: "काठमाडौँ कस्तो लाग्यो? घरमै आराम गर!" (How do you like Kathmandu? Make yourself at home!)');
         } else if (hit.id === 'cityService') {
           window.dispatchEvent(new CustomEvent('yatra:city-interact', { detail: { key: 'g', x: pos.current.x, z: pos.current.z } }));
         }
@@ -504,17 +519,24 @@ export const PlayerBike = memo(function PlayerBike({
 
     const { minX, maxX, minZ, maxZ, doorX, doorHalfW } = HOME_BOUNDS;
     const wasInside = hasHome &&
-      pos.current.x > minX + 0.2 && pos.current.x < maxX - 0.2 &&
-      pos.current.z > minZ + 0.2 && pos.current.z < maxZ - 0.2;
+      pos.current.x > minX && pos.current.x < maxX &&
+      pos.current.z > minZ && pos.current.z < maxZ;
 
-    /** Walls of the walk-in home: the only way in is the open front door */
+    /** Walls of the walk-in home: generous doorway corridor with zero dead-zone */
     const homeBlocks = (x: number, z: number) => {
       if (!hasHome) return false;
-      const wantInside = x > minX - 0.35 && x < maxX + 0.35 && z > minZ - 0.35 && z < maxZ + 0.35;
-      const inDoorway = Math.abs(x - doorX) < doorHalfW - 0.2 && homeRef.current.doorOpen;
+      const inDoorX = Math.abs(x - doorX) < doorHalfW - 0.08;
+      const inDoorCorridor = inDoorX && z >= maxZ - 1.3 && z <= maxZ + 1.1;
+      const wantInside = x > minX - 0.25 && x < maxX + 0.25 && z > minZ - 0.25 && z < maxZ + 0.25;
       if (mounted.current) return wantInside;
-      if (!wasInside) return wantInside && !(pos.current.z >= maxZ - 0.1 && inDoorway);
-      if (floorY.current < 1.2) return z < minZ + 0.45 || x < minX + 0.45 || x > maxX - 0.45 || (z > maxZ - 0.45 && !inDoorway);
+      // Always allow stepping smoothly through the open doorway corridor on foot
+      if (homeRef.current.doorOpen && inDoorCorridor) return false;
+      // Never trap player inside the doorway threshold if the door closes on them
+      if (Math.abs(pos.current.x - doorX) < doorHalfW && pos.current.z >= maxZ - 0.85 && z >= pos.current.z) return false;
+      if (!wasInside) return wantInside;
+      if (floorY.current < 1.2) {
+        return z < minZ + 0.45 || x < minX + 0.45 || x > maxX - 0.45 || z > maxZ - 0.35;
+      }
       return floorY.current >= 2.2 && (x < minX + 0.4 || x > maxX - 0.4 || z < minZ + 0.4 || z > maxZ + 1.35);
     };
     // A step that leads out of a wall is always allowed, so nobody gets stuck
@@ -627,10 +649,11 @@ export const PlayerBike = memo(function PlayerBike({
     playerMotion.speed = speed.current;
     playerMotion.mounted = mounted.current;
 
-    // Smooth elevation tracking for staircase & 2nd floor
+    // Smooth elevation tracking for staircase, 2nd floor & seated cushion height
     const targetFloor = mounted.current ? 0 : getFloorHeight(pos.current.x, pos.current.z, floorY.current);
+    const sitDrop = sitting.current && !mounted.current ? -0.44 : 0;
     floorY.current = THREE.MathUtils.lerp(floorY.current, targetFloor, 1 - Math.exp(-14 * dt));
-    pos.current.y = floorY.current + 0.72;
+    pos.current.y = THREE.MathUtils.lerp(pos.current.y, floorY.current + 0.72 + sitDrop, 1 - Math.exp(-10 * dt));
 
     // Endless open-world riding (no hard circular invisible wall!)
     if (visualRef.current) {

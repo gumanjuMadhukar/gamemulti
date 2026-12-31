@@ -38,7 +38,12 @@ const COURT_PROPS: PropSpec[] = [
   { id: 'crate-3', kind: 'crate', x: 7.4, z: -3.8, color: '#8c6239' },
   { id: 'pot-3', kind: 'pot', x: -6.8, z: -2.5, color: '#b04e32' },
   { id: 'cone-4', kind: 'cone', x: 0.8, z: -4.2, color: '#ea580c' },
-  { id: 'cone-5', kind: 'cone', x: -1.1, z: -4.8, color: '#f97316' }
+  { id: 'cone-5', kind: 'cone', x: -1.1, z: -4.8, color: '#f97316' },
+  // Moveable objects inside the Newari Home living room
+  { id: 'home-pot-1', kind: 'pot', x: 9.2, z: -4.2, color: '#b45309' },
+  { id: 'home-pot-2', kind: 'pot', x: 13.4, z: -7.2, color: '#9a3412' },
+  { id: 'home-crate-1', kind: 'crate', x: 11.4, z: -6.8, color: '#7c4d25' },
+  { id: 'home-bin-1', kind: 'dustbin', x: 13.8, z: -3.2, color: '#1f6f4a' }
 ];
 
 function PropVisual({ kind, color }: { kind: PhysicsKind; color: string }) {
