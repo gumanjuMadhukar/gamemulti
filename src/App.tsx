@@ -608,17 +608,18 @@ export default function App() {
             />
           )}
           <PlayerBike
-            active={joined}
+            active={joined && (hud.gameMode !== 'Battle Arena' || arenaStarted)}
             color={riderColor}
             focus={focusRef}
             cameraMode={hud.cameraMode}
             weatherMode={hud.weatherMode}
             headlightOn={hud.headlightOn}
             dark={NIGHT_GLOW[hud.timeMode]}
-            hasHome={hud.cityId === 'kathmandu'}
+            hasHome={hud.cityId === 'kathmandu' && hud.gameMode !== 'Battle Arena'}
+            inArena={hud.gameMode === 'Battle Arena' && arenaStarted}
             respawnKey={respawnKey}
             targetId={hud.targetId}
-            buildings={buildings}
+            buildings={hud.gameMode === 'Battle Arena' ? [] : buildings}
             homeState={homeState}
             engineLevel={upgrades.engineLevel}
             gripLevel={upgrades.gripLevel}
@@ -702,6 +703,8 @@ export default function App() {
       ) : hud.gameMode === 'Battle Arena' && !arenaStarted ? (
         <ArenaLobby
           playerName={roomInfo?.players.find((p) => p.id === myId)?.name || 'Aarav'}
+          roomCode={roomInfo?.code || 'SOLO'}
+          mpOnline={mpOnline}
           team={arenaTeam}
           remotePlayers={remotePlayers}
           onPickTeam={(t) => {

@@ -63,7 +63,12 @@ export const arenaState = {
   targetScore: 40,
   matchLeftSec: 600,
   respawnLeftSec: 0,
-  pingMs: 18,
+  pingMs: 0,
+  fps: 60,
+  botsEnabled: true,
+  headshots: 0,
+  shotsFired: 0,
+  shotsHit: 0,
   killFeed: [] as KillFeedEntry[],
   pointerLocked: false,
   dropsNearPrompt: ''

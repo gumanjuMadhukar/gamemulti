@@ -186,8 +186,16 @@ export function ArenaShooter({
     void now;
   };
 
+  useEffect(() => {
+    if (arenaState.active) {
+      arenaState.botsEnabled = arenaState.botsEnabled ?? true;
+    }
+  }, []);
+
   const fireShot = () => {
     if (arenaState.respawnLeftSec > 0) return;
+    if (arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) return;
+    arenaState.shotsFired += 1;
     const now = performance.now() / 1000;
     const wi = arenaState.weaponIdx;
     const w = ARENA_WEAPONS[wi];
@@ -273,7 +281,8 @@ export function ArenaShooter({
 
       if (hitRemote) {
         hitAny = true;
-        if (zone === 'head') hitHead = true;
+        arenaState.shotsHit += 1;
+        if (zone === 'head') { hitHead = true; arenaState.headshots += 1; }
         spawnBloodBurst(hitPos, dir, zone === 'head');
         pushDamagePopup(dmg, zone);
         pushKillFeed(`You ${zone === 'head' ? '★ HS' : '▸'} ${hitRemote.name} (${w.label})`, arenaState.team);
@@ -281,7 +290,8 @@ export function ArenaShooter({
         if (zone === 'head') onKill(45, 25, `${w.label} HEADSHOT`);
       } else if (hitBot) {
         hitAny = true;
-        if (zone === 'head') hitHead = true;
+        arenaState.shotsHit += 1;
+        if (zone === 'head') { hitHead = true; arenaState.headshots += 1; }
         hitBot.hp -= dmg;
         hitBot.flashHit = 0.16;
         spawnBloodBurst(hitPos, dir, zone === 'head');
@@ -408,11 +418,11 @@ export function ArenaShooter({
       force((n) => n + 1);
     }
 
-    // Update TDM bots (zero laser lines!)
+    // Update TDM bots (skip if Bots OFF!)
     botsRef.current.forEach((b, i) => {
       const g = botGroups.current[i];
-      if (b.respawnTimer > 0) {
-        b.respawnTimer = Math.max(0, b.respawnTimer - dt);
+      if (!arenaState.botsEnabled || b.respawnTimer > 0) {
+        if (b.respawnTimer > 0) b.respawnTimer = Math.max(0, b.respawnTimer - dt);
         if (g) g.visible = false;
         return;
       }

@@ -98,6 +98,7 @@ export const PlayerBike = memo(function PlayerBike({
   headlightOn,
   dark,
   hasHome,
+  inArena = false,
   respawnKey,
   targetId,
   buildings,
@@ -126,6 +127,8 @@ export const PlayerBike = memo(function PlayerBike({
   dark: number;
   /** The walk-in Newari home only exists in Kathmandu */
   hasHome: boolean;
+  /** True inside standalone Battle Arena battlefield */
+  inArena?: boolean;
   /** Changing this puts rider and bike back at the start */
   respawnKey: number;
   targetId: string;
@@ -614,8 +617,9 @@ export const PlayerBike = memo(function PlayerBike({
       return floorY.current >= 2.2 && (x < minX + 0.4 || x > maxX - 0.4 || z < minZ + 0.4 || z > maxZ + 1.35);
     };
     // A step that leads out of a wall is always allowed, so nobody gets stuck
-    const stuck = hitsBuilding(pos.current.x, pos.current.z, buildings, 0.55) || hitsMonument(pos.current.x, pos.current.z);
-    const solid = (x: number, z: number) => (!stuck && (hitsBuilding(x, z, buildings, 0.55) || hitsMonument(x, z))) || homeBlocks(x, z);
+    const stuck = inArena ? false : (hitsBuilding(pos.current.x, pos.current.z, buildings, 0.55) || hitsMonument(pos.current.x, pos.current.z));
+    const arenaWall = (x: number, z: number) => inArena && (Math.abs(x) > 19.6 || Math.abs(z) > 19.6);
+    const solid = (x: number, z: number) => arenaWall(x, z) || (!inArena && !stuck && (hitsBuilding(x, z, buildings, 0.55) || hitsMonument(x, z))) || (!inArena && homeBlocks(x, z));
 
     /** Injury and spectacle in proportion to how hard the hit was, in m/s */
     const impact = (force: number, what: string, fine = 0) => {

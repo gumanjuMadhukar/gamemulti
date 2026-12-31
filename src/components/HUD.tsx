@@ -217,6 +217,41 @@ export function HUD({
   const [chat, setChat] = useState('');
   const [mapOpen, setMapOpen] = useState(false);
   const [, arenaTick] = useState(0);
+  // Real smoothed FPS + live network RTT ping monitor
+  useEffect(() => {
+    let frames = 0;
+    let lastT = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      frames++;
+      if (now - lastT >= 500) {
+        arenaState.fps = Math.round((frames * 1000) / (now - lastT));
+        frames = 0;
+        lastT = now;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  useEffect(() => {
+    if (!mpOnline) { arenaState.pingMs = 0; return; }
+    const customWs = (import.meta as unknown as { env?: { VITE_WS_URL?: string } }).env?.VITE_WS_URL;
+    const apiBase = customWs
+      ? customWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '')
+      : '';
+    const checkPing = () => {
+      const t0 = performance.now();
+      fetch(`${apiBase}/api/health`).then(() => {
+        arenaState.pingMs = Math.max(1, Math.round(performance.now() - t0));
+      }).catch(() => {});
+    };
+    checkPing();
+    const pid = setInterval(checkPing, 3500);
+    return () => clearInterval(pid);
+  }, [mpOnline]);
+
   useEffect(() => {
     if (state.gameMode !== 'Battle Arena') return;
     const id = setInterval(() => arenaTick((n) => n + 1), 80);
@@ -255,9 +290,20 @@ export function HUD({
           {/* Squad Scoreboard + Kill Feed */}
           <div className="arena-score">
             <span className="sc-a">ALPHA {arenaState.alphaScore}/{arenaState.targetScore}</span>
-            <span className="sc-vs">{Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.pingMs} ms</span>
+            <span className="sc-vs">
+              {Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.fps} FPS · {mpOnline ? `${arenaState.pingMs} ms` : 'Local'}
+            </span>
             <span className="sc-b">BRAVO {arenaState.bravoScore}/{arenaState.targetScore}</span>
           </div>
+          {(arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) && (
+            <div className="respawn-overlay">
+              <h2>{arenaState.alphaScore >= arenaState.targetScore ? 'ALPHA SQUAD VICTORY!' : 'BRAVO SQUAD VICTORY!'}</h2>
+              <p>
+                Kills: <b>{arenaState.kills}</b> · Headshots: <b>{arenaState.headshots}</b> · Accuracy:{' '}
+                <b>{arenaState.shotsFired > 0 ? Math.round((arenaState.shotsHit / arenaState.shotsFired) * 100) : 0}%</b>
+              </p>
+            </div>
+          )}
           {arenaState.lastPopup && nowSec - arenaState.lastPopup.ts < 0.7 && (
             <div className={`dmg-popup ${arenaState.lastPopup.zone}`}>{arenaState.lastPopup.label}</div>
           )}
