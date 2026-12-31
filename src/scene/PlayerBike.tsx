@@ -522,17 +522,23 @@ export const PlayerBike = memo(function PlayerBike({
       pos.current.x > minX && pos.current.x < maxX &&
       pos.current.z > minZ && pos.current.z < maxZ;
 
-    /** Walls of the walk-in home: generous doorway corridor with zero dead-zone */
+    /** Walls of the walk-in home: full-width doorway corridor, never traps player */
     const homeBlocks = (x: number, z: number) => {
       if (!hasHome) return false;
-      const inDoorX = Math.abs(x - doorX) < doorHalfW - 0.08;
-      const inDoorCorridor = inDoorX && z >= maxZ - 1.3 && z <= maxZ + 1.1;
+      const inDoorX = Math.abs(x - doorX) < doorHalfW + 0.05;
+      const inDoorCorridor = inDoorX && z >= maxZ - 1.8 && z <= maxZ + 1.4;
       const wantInside = x > minX - 0.25 && x < maxX + 0.25 && z > minZ - 0.25 && z < maxZ + 0.25;
-      if (mounted.current) return wantInside;
-      // Always allow stepping smoothly through the open doorway corridor on foot
+      if (mounted.current) {
+        if (wantInside && inDoorCorridor && Math.abs(speed.current) > 0.3 && state.clock.elapsedTime - f.hitAt > 2.0) {
+          f.hitAt = state.clock.elapsedTime;
+          onToast('Press [E] to park outside before entering home');
+        }
+        return wantInside;
+      }
+      // Full-width smooth passage through the open doorway (entering OR leaving)
       if (homeRef.current.doorOpen && inDoorCorridor) return false;
-      // Never trap player inside the doorway threshold if the door closes on them
-      if (Math.abs(pos.current.x - doorX) < doorHalfW && pos.current.z >= maxZ - 0.85 && z >= pos.current.z) return false;
+      // Always allow stepping outward if standing inside the doorway threshold
+      if (inDoorX && pos.current.z >= maxZ - 1.2 && z >= pos.current.z) return false;
       if (!wasInside) return wantInside;
       if (floorY.current < 1.2) {
         return z < minZ + 0.45 || x < minX + 0.45 || x > maxX - 0.45 || z > maxZ - 0.35;
