@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Icon } from './Icon';
 import { JoinOptions, RoomListItem } from '../net/multiplayer';
 
 const JACKET_COLORS = [
@@ -56,15 +57,16 @@ export function LoginOverlay({
   };
 
   return (
-    <div className="login-overlay">
-      <form className="login-card room-lobby" onSubmit={submit}>
-        <div className="login-badge">PUBG-STYLE ROOMS · PROXIMITY AUDIO</div>
-        <h1>Yatra</h1>
-        <p className="login-np" lang="ne">यात्रा</p>
+    <div className="lobby">
+      <form className="lobby-panel" onSubmit={submit}>
+        <header className="lobby-title">
+          <h1>Yatra <span lang="ne">यात्रा</span></h1>
+          <p>Ride the real streets of Nepal with friends.</p>
+        </header>
 
         {initialError && <div className="lobby-error">{initialError}</div>}
 
-        <label className="login-label" htmlFor="player-name">Your Rider Name</label>
+        <label className="login-label" htmlFor="player-name">Rider name</label>
         <input
           id="player-name"
           className="login-input"
@@ -76,14 +78,16 @@ export function LoginOverlay({
           autoFocus
         />
 
-        <div className="color-row">
+        <span className="login-label" id="gear-label">Riding gear</span>
+        <div className="color-row" role="group" aria-labelledby="gear-label">
           {JACKET_COLORS.map((c) => (
             <button
               key={c.value}
               type="button"
               className={`color-dot ${color === c.value ? 'active' : ''}`}
               style={{ background: c.value }}
-              title={c.label}
+              aria-label={c.label}
+              aria-pressed={color === c.value}
               onClick={() => setColor(c.value)}
             />
           ))}
@@ -91,16 +95,16 @@ export function LoginOverlay({
 
         <div className="lobby-tabs">
           <button type="button" className={tab === 'create' ? 'active' : ''} onClick={() => setTab('create')}>
-            Create Room
+            New room
           </button>
           <button type="button" className={tab === 'join' ? 'active' : ''} onClick={() => setTab('join')}>
-            Join Room
+            Join a room
           </button>
         </div>
 
         {tab === 'create' ? (
           <div className="lobby-fields">
-            <label className="login-label" htmlFor="room-name">Room Name</label>
+            <label className="login-label" htmlFor="room-name">Room name</label>
             <input
               id="room-name"
               className="login-input"
@@ -111,18 +115,18 @@ export function LoginOverlay({
             />
             <div className="field-split">
               <div>
-                <label className="login-label">Mode</label>
-                <select className="login-input" value={mode} onChange={(e) => setMode(e.target.value)}>
+                <label className="login-label" htmlFor="room-mode">Mode</label>
+                <select id="room-mode" className="login-input" value={mode} onChange={(e) => setMode(e.target.value)}>
                   {GAME_MODES.map((m) => (
                     <option key={m} value={m}>{m}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="login-label">Max Riders</label>
-                <select className="login-input" value={maxPlayers} onChange={(e) => setMaxPlayers(Number(e.target.value))}>
+                <label className="login-label" htmlFor="room-max">Riders</label>
+                <select id="room-max" className="login-input" value={maxPlayers} onChange={(e) => setMaxPlayers(Number(e.target.value))}>
                   {[4, 8, 12, 16, 24].map((n) => (
-                    <option key={n} value={n}>{n} Players</option>
+                    <option key={n} value={n}>Up to {n}</option>
                   ))}
                 </select>
               </div>
@@ -130,7 +134,7 @@ export function LoginOverlay({
           </div>
         ) : (
           <div className="lobby-fields">
-            <label className="login-label" htmlFor="room-code">Room Code (or paste shared link code)</label>
+            <label className="login-label" htmlFor="room-code">Room code</label>
             <input
               id="room-code"
               className="login-input code-input"
@@ -142,7 +146,7 @@ export function LoginOverlay({
             />
             {rooms.length > 0 && (
               <div className="active-rooms">
-                <div className="ar-title">Live Rooms</div>
+                <div className="ar-title">Open now</div>
                 {rooms.map((r) => (
                   <button
                     key={r.code}
@@ -151,7 +155,7 @@ export function LoginOverlay({
                     onClick={() => onJoin({ action: 'join', name: name.trim() || 'Rider', color, code: r.code })}
                   >
                     <span><b>{r.name}</b> <small>{r.mode} · {r.code}</small></span>
-                    <span className="ar-count">{r.count}/{r.maxPlayers}</span>
+                    <span className="ar-count"><Icon name="users" size={14} />{r.count}/{r.maxPlayers}</span>
                   </button>
                 ))}
               </div>
@@ -160,7 +164,7 @@ export function LoginOverlay({
         )}
 
         <button type="submit" className="join-btn">
-          {tab === 'create' ? 'Create & Enter Kathmandu' : 'Join Room'}
+          {tab === 'create' ? 'Start riding' : 'Join room'}
         </button>
       </form>
     </div>

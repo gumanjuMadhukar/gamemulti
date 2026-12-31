@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import {
   BlowingPapers,
   HeritageLamp,
@@ -12,12 +12,20 @@ import {
   GarbageCluster,
   IronRailing,
   StoneBollard,
-  StreetBush,
   TrafficCone
 } from '../models/Props';
 import { RoadSeg } from '../types';
+import { bannerTexture } from '../utils/textures';
+import { Foliage, Plant } from './Foliage';
+import { StaticBatch } from './StaticBatch';
 
-export function StreetClutter({ roads }: { roads: RoadSeg[] }) {
+const PLAZA_BUSHES: Plant[] = [
+  [-15.5, 11.5, 1.1], [-20, 4, 1.25], [-1, -7.5, 0.95], [5.2, -2.5, 0.9], [19.2, -3.5, 1.15], [22.4, -6.5, 1.3], [16.5, 10.2, 1.0]
+].map(([x, z, scale]) => ({ x, z, scale, bush: true }));
+
+export function StreetClutter({ roads, trees }: { roads: RoadSeg[]; trees: [number, number][] }) {
+  const banners = useMemo(() => [bannerTexture('इन्द्रजात्रा महोत्सव', 'Basantapur, Kathmandu', '#5e1a18'), bannerTexture('नेपाल भ्रमण वर्ष', 'Visit Nepal', '#1d3450')], []);
+  useEffect(() => () => banners.forEach((b) => b.dispose()), [banners]);
   const roadsideItems = useMemo(() => {
     const out: { x: number; z: number; rotY: number; kind: number }[] = [];
     roads.forEach((seg, i) => {
@@ -34,37 +42,28 @@ export function StreetClutter({ roads }: { roads: RoadSeg[] }) {
     });
     return out;
   }, [roads]);
+  const plants = useMemo<Plant[]>(() => [
+    ...PLAZA_BUSHES,
+    ...roadsideItems.filter((r) => r.kind === 1).map((r, i) => ({ x: r.x, z: r.z, scale: 0.9 + (i % 3) * 0.2, bush: true })),
+    ...trees.map(([x, z], i) => ({ x, z, scale: 0.95 + (i % 5) * 0.13 }))
+  ], [roadsideItems, trees]);
 
   return (
     <group name="street-clutter">
+      <Foliage plants={plants} />
+      <StaticBatch rebuildKey={roadsideItems}>
       <IronRailing x={-16} z={10} len={8} rotY={0.25} />
       <IronRailing x={-12} z={-1} len={6} rotY={-0.35} />
       <IronRailing x={4} z={9} len={7} rotY={0.05} />
       <IronRailing x={21} z={10} len={6.5} rotY={0.2} />
 
-      <Dustbin x={-5.8} z={-3.5} color="#15803d" />
-      <Dustbin x={9.2} z={-0.2} color="#1d4ed8" />
-      <Dustbin x={-17.5} z={13.5} color="#15803d" />
-      <Dustbin x={22.5} z={3.2} color="#d97706" />
+      <Dustbin x={-5.8} z={-3.5} color="#2d5540" />
+      <Dustbin x={9.2} z={-0.2} color="#2b4664" />
+      <Dustbin x={-17.5} z={10.6} color="#2d5540" />
+      <Dustbin x={22.5} z={3.2} color="#7c5a2c" />
 
       {[
-        [-14, 15, 1.1],
-        [-20, 4, 1.25],
-        [-1, -7.5, 0.95],
-        [6.5, -2.5, 0.9],
-        [19.2, -3.5, 1.15],
-        [24.5, -6.5, 1.3],
-        [16.5, 8.2, 1.0],
-        [-9.5, 10.5, 1.05]
-      ].map(([bx, bz, s], i) => (
-        <StreetBush key={`bush-${i}`} x={bx} z={bz} scale={s} />
-      ))}
-
-      {[
-        [-7.2, 5.2],
-        [-2.8, 7.6],
-        [3.2, 3.8],
-        [15.4, 2.5],
+        [-9.6, 1.2],
         [22.4, -1.8]
       ].map(([gx, gz], i) => (
         <GarbageCluster key={`gb-${i}`} x={gx} z={gz} seed={i + 1} />
@@ -82,26 +81,26 @@ export function StreetClutter({ roads }: { roads: RoadSeg[] }) {
       <ElectricPole x={-14} z={-8} rotY={0.2} />
       <ElectricPole x={23} z={-4} rotY={-0.3} />
 
-      {/* Authentic Waving Nepal Flags, Festival Banners, Heritage Lamps & Blowing Papers */}
-      <NepalFlag x={-19} z={14} height={7.2} />
-      <NepalFlag x={24} z={-11} height={6.8} />
-      <NepalFlag x={8} z={-1} height={5.2} />
-      <StreetBanner x={-4} z={-9} rotY={0.18} color="#991b1b" />
-      <StreetBanner x={16} z={10} rotY={-0.25} color="#1e3a8a" />
       <HeritageLamp x={-2} z={5} />
       <HeritageLamp x={8} z={5} />
       <HeritageLamp x={-13} z={12} />
       <HeritageLamp x={20} z={1} />
-      <BlowingPapers />
+      <StreetBanner x={-4} z={-9} rotY={0.18} map={banners[0]} />
+      <StreetBanner x={16} z={11} rotY={-0.25} map={banners[1]} />
+      {/* Authentic Waving Nepal Flags, Festival Banners, Heritage Lamps & Blowing Papers */}
 
       {roadsideItems.map((it, i) => {
-        if (it.kind === 0) return <Dustbin key={`rs-${i}`} x={it.x} z={it.z} color={i % 2 === 0 ? '#15803d' : '#1d4ed8'} />;
-        if (it.kind === 1) return <StreetBush key={`rs-${i}`} x={it.x} z={it.z} scale={0.9 + (i % 3) * 0.2} />;
+        if (it.kind === 0) return <Dustbin key={`rs-${i}`} x={it.x} z={it.z} color={i % 2 === 0 ? '#2d5540' : '#2b4664'} />;
+        if (it.kind === 1) return null;
         if (it.kind === 2) return <GarbageCluster key={`rs-${i}`} x={it.x} z={it.z} seed={i} />;
         if (it.kind === 3) return <IronRailing key={`rs-${i}`} x={it.x} z={it.z} len={4.5} rotY={it.rotY} />;
         if (it.kind === 4) return <ElectricPole key={`rs-${i}`} x={it.x} z={it.z} rotY={it.rotY} />;
         return <TrafficCone key={`rs-${i}`} x={it.x} z={it.z} />;
       })}
+      </StaticBatch>
+      <NepalFlag x={-19} z={14} height={7.2} />
+      <NepalFlag x={24} z={-1} height={6.8} />
+      <BlowingPapers />
     </group>
   );
 }

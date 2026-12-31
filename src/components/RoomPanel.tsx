@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Icon } from './Icon';
 import { RoomInfo } from '../net/multiplayer';
 
 export function RoomPanel({
@@ -34,7 +35,7 @@ export function RoomPanel({
   };
 
   return (
-    <div className="room-drawer">
+    <aside className="panel room-drawer" aria-label="Room">
       <div className="rd-head">
         <div>
           <h3>{room.name}</h3>
@@ -42,12 +43,12 @@ export function RoomPanel({
             Code: <b>{room.code}</b> · {room.mode} · {room.count}/{room.maxPlayers}
           </small>
         </div>
-        <button className="rd-close" onClick={onClose}>✕</button>
+        <button className="x" aria-label="Close room panel" onClick={onClose}><Icon name="close" /></button>
       </div>
 
       <div className="rd-share">
-        <input readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
-        <button onClick={copyLink}>{copied ? 'Copied!' : 'Copy Link'}</button>
+        <input readOnly aria-label="Invite link" value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
+        <button onClick={copyLink}><Icon name="copy" size={15} />{copied ? 'Copied' : 'Copy link'}</button>
       </div>
 
       <div className="rd-list">
@@ -60,10 +61,10 @@ export function RoomPanel({
                 <span className="rd-color" style={{ background: p.color }} />
                 <div>
                   <b>
-                    {p.name} {p.id === room.hostId ? '👑' : ''} {isMe ? '(You)' : ''}
+                    {p.name}{isMe ? ' (you)' : ''} {p.id === room.hostId && <span className="host"><Icon name="crown" size={13} />Host</span>}
                   </b>
                   <small>
-                    {isMe ? 'Active' : `${dist} m away`}
+                    {isMe ? 'Riding now' : `${dist} m away`}
                     {p.muted ? ' · Muted' : ''}
                   </small>
                 </div>
@@ -73,7 +74,7 @@ export function RoomPanel({
                   <button title={p.muted ? 'Unmute' : 'Mute'} onClick={() => onToggleMute(p.id)}>
                     {p.muted ? 'Unmute' : 'Mute'}
                   </button>
-                  <button title="Make Host" onClick={() => onPromote(p.id)}>Host</button>
+                  <button title="Make Host" onClick={() => onPromote(p.id)}>Make host</button>
                   <button className="danger" title="Kick Player" onClick={() => onKick(p.id)}>Kick</button>
                 </div>
               )}
@@ -82,7 +83,7 @@ export function RoomPanel({
         })}
       </div>
 
-      <button className="rd-leave" onClick={onLeave}>Leave Room</button>
-    </div>
+      <button className="rd-leave" onClick={onLeave}>Leave room</button>
+    </aside>
   );
 }

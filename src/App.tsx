@@ -1,27 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
-import { ContactShadows } from '@react-three/drei';
 import { Physics } from '@react-three/rapier';
-import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
-import * as THREE from 'three';
+import { EffectComposer, Bloom, BrightnessContrast, HueSaturation, N8AO, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { ToneMappingMode } from 'postprocessing';
 import { soundEngine } from './audio/soundEngine';
 import { CityId, NEPAL_CITIES } from './data/cities';
 import { LANDMARKS } from './data/kathmandu';
 import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
 import { Atmosphere } from './scene/Atmosphere';
-import { MissionObjects } from './scene/MissionObjects';
+import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { OSMWorld } from './scene/OSMWorld';
-import { PlayerBike } from './scene/PlayerBike';
+import { isTyping, PlayerBike } from './scene/PlayerBike';
 import { RemotePlayers } from './scene/RemotePlayers';
 import { HUD } from './components/HUD';
+import { GaragePanel, GarageUpgrades } from './components/GaragePanel';
 import { LoginOverlay } from './components/LoginOverlay';
 import { RoomPanel } from './components/RoomPanel';
+import { initialQuality, QUALITY, QualityLevel, saveQuality } from './utils/quality';
 import { loadProgress, saveProgress } from './utils/storage';
 import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from './types';
 
 const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
 const CAM_ORDER: CameraMode[] = ['chase', 'close', 'fpv'];
+
+const NIGHT_GLOW: Record<TimeMode, number> = { morning: 0, golden: 0, dusk: 0.45, night: 0.7 };
 
 function makeCoins(): Collectible[] {
   return Array.from({ length: 14 }, (_, i) => ({
@@ -51,6 +54,16 @@ export default function App() {
   const [pins, setPins] = useState<LandmarkPin[]>([]);
   const [coins, setCoins] = useState<Collectible[]>(makeCoins);
   const [checkpoints] = useState<Collectible[]>(makeCheckpoints);
+  const [quality, setQuality] = useState<QualityLevel>(initialQuality);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [garageOpen, setGarageOpen] = useState(false);
+  const [upgrades, setUpgrades] = useState<GarageUpgrades>({
+    engineLevel: initialSave.engineLevel,
+    gripLevel: initialSave.gripLevel,
+    bikeColor: initialSave.bikeColor
+  });
+  const [riderColor, setRiderColor] = useState('#7f1d1d');
+  const focusRef = useRef({ x: 0, z: 8 });
   const [joined, setJoined] = useState(false);
   const [mpOnline, setMpOnline] = useState(false);
   const [roomInfo, setRoomInfo] = useState<RoomInfo | null>(null);
@@ -125,9 +138,12 @@ export default function App() {
       missionsCompleted: hud.missionsCompleted,
       wins: hud.wins,
       lastCity: hud.cityId,
-      bestRaceSec: null
+      bestRaceSec: null,
+      engineLevel: upgrades.engineLevel,
+      gripLevel: upgrades.gripLevel,
+      bikeColor: upgrades.bikeColor
     });
-  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId]);
+  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId, upgrades.engineLevel, upgrades.gripLevel, upgrades.bikeColor]);
 
   // Race timer tick
   useEffect(() => {
@@ -237,6 +253,7 @@ export default function App() {
   const handleJoin = useCallback(
     (opts: JoinOptions) => {
       setLobbyError('');
+      setRiderColor(opts.color);
       mpRef.current?.disconnect();
       const client = new MultiplayerClient(
         (map) => setRemotePlayers(map),
@@ -403,6 +420,28 @@ export default function App() {
     setTimeout(() => setHud((prev) => ({ ...prev, shakingHands: false })), 1600);
   }, []);
 
+  const handleBuyUpgrade = useCallback((kind: 'engine' | 'grip', cost: number) => {
+    setHud((prev) => {
+      if (prev.npr < cost) return { ...prev, toast: `Not enough NPR! Need NPR ${cost}` };
+      setUpgrades((u) => {
+        if (kind === 'engine' && u.engineLevel < 3) return { ...u, engineLevel: u.engineLevel + 1 };
+        if (kind === 'grip' && u.gripLevel < 3) return { ...u, gripLevel: u.gripLevel + 1 };
+        return u;
+      });
+      soundEngine.chime(780);
+      return {
+        ...prev,
+        npr: prev.npr - cost,
+        toast: kind === 'engine' ? 'Engine tuned! Higher top speed.' : 'Tires & brakes upgraded!'
+      };
+    });
+  }, []);
+
+  const handleBikeColor = useCallback((bikeColor: string) => {
+    setUpgrades((u) => ({ ...u, bikeColor }));
+    showToast('Fuel tank repainted!');
+  }, [showToast]);
+
   const handleSelectCity = useCallback((cityId: CityId) => {
     setHud((p) => ({ ...p, cityId, areaName: NEPAL_CITIES[cityId].subtitle, osmRoads: 0, osmBuildings: 0 }));
     setCoins(makeCoins());
@@ -417,7 +456,11 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!joined || isTyping(e)) return;
       const k = e.key.toLowerCase();
+      if (k === 'm') setMenuOpen((v) => !v);
+      if (k === 'b') { setGarageOpen((v) => !v); setMenuOpen(false); setRoomOpen(false); }
+      if (k === 'escape') { setMenuOpen(false); setRoomOpen(false); setGarageOpen(false); }
       if (k === 'c') setHud((p) => ({ ...p, cameraMode: CAM_ORDER[(CAM_ORDER.indexOf(p.cameraMode) + 1) % CAM_ORDER.length] }));
       if (k === 't') setHud((p) => ({ ...p, timeMode: TIME_ORDER[(TIME_ORDER.indexOf(p.timeMode) + 1) % TIME_ORDER.length] }));
       if (k === 'r') setHud((p) => ({ ...p, weatherMode: WEATHER_ORDER[(WEATHER_ORDER.indexOf(p.weatherMode) + 1) % WEATHER_ORDER.length] }));
@@ -425,35 +468,47 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [joined]);
 
   useEffect(() => () => { mpRef.current?.disconnect(); }, []);
 
+  const q = QUALITY[quality];
+  const pickQuality = (v: QualityLevel) => { setQuality(v); saveQuality(v); };
   const targetLm = LANDMARKS.find((l) => l.id === hud.targetId) || LANDMARKS[1];
 
   return (
     <>
       <Canvas
-        shadows
-        camera={{ fov: 56, near: 0.2, far: 1400, position: [0, 6, 18] }}
-        gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.04 }}
+        shadows="soft"
+        dpr={q.dpr}
+        camera={{ fov: 52, near: 0.15, far: 1500, position: [0, 3, 14] }}
+        gl={{ antialias: false, powerPreference: 'high-performance', toneMappingExposure: 1.55 }}
       >
-        <Atmosphere timeMode={hud.timeMode} weatherMode={hud.weatherMode} />
+        <Atmosphere timeMode={hud.timeMode} weatherMode={hud.weatherMode} quality={q} focus={focusRef} />
 
         <Physics gravity={[0, -9.81, 0]}>
           <OSMWorld
             cityId={hud.cityId}
             homeState={homeState}
             shakingHands={hud.shakingHands}
+            quality={q}
+            night={NIGHT_GLOW[hud.timeMode]}
+            wet={hud.weatherMode === 'rain'}
             onLoaded={handleOsmLoaded}
           />
           <PlayerBike
+            active={joined}
+            color={riderColor}
+            focus={focusRef}
             cameraMode={hud.cameraMode}
             weatherMode={hud.weatherMode}
             headlightOn={hud.headlightOn}
             targetId={hud.targetId}
             buildings={buildings}
             homeState={homeState}
+            engineLevel={upgrades.engineLevel}
+            gripLevel={upgrades.gripLevel}
+            bikeColor={upgrades.bikeColor}
             onToggleHome={handleToggleHome}
             onBuy={handleBuy}
             onShakeHands={handleShakeHands}
@@ -472,16 +527,17 @@ export default function App() {
           checkpointIdx={hud.checkpointIdx}
         />
 
-        <mesh position={[targetLm.x, 0.14, targetLm.z]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[2.6, 0.14, 10, 32]} />
-          <meshBasicMaterial color="#ffcf6e" />
-        </mesh>
+        {joined && <Waypoint x={targetLm.x} z={targetLm.z + (targetLm.id === 'home' ? 1.6 : 0)} radius={1.3} color="#ff7a3c" />}
 
-        <ContactShadows position={[0, 0.02, 0]} opacity={0.28} scale={70} blur={2.4} far={12} />
-
-        <EffectComposer>
-          <Bloom mipmapBlur luminanceThreshold={1.12} intensity={0.28} />
-          <Vignette eskil={false} offset={0.24} darkness={0.38} />
+        {/* The composer turns off the renderer's own tone mapping, so it has to be the last colour step here */}
+        <EffectComposer key={quality} multisampling={0}>
+          {q.ao ? <N8AO halfRes aoRadius={1.6} distanceFalloff={1} intensity={2.4} /> : <></>}
+          {q.bloom ? <Bloom mipmapBlur luminanceThreshold={1.1} luminanceSmoothing={0.3} intensity={0.35} /> : <></>}
+          <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+          <HueSaturation saturation={-0.08} />
+          <BrightnessContrast brightness={0.01} contrast={0.06} />
+          <Vignette offset={0.3} darkness={0.45} />
+          {q.smaa ? <SMAA /> : <></>}
         </EffectComposer>
       </Canvas>
 
@@ -497,8 +553,13 @@ export default function App() {
             onlineCount={roomInfo?.count ?? remotePlayers.size + (mpOnline ? 1 : 0)}
             roomCode={roomInfo?.code || ''}
             chatLog={chatLog}
+            quality={quality}
+            menuOpen={menuOpen}
+            onMenu={(open) => { setMenuOpen(open); if (open) { setRoomOpen(false); setGarageOpen(false); } }}
+            onQuality={pickQuality}
             onSendChat={handleSendChat}
-            onOpenRoom={() => setRoomOpen((v) => !v)}
+            onOpenRoom={() => { setRoomOpen((v) => !v); setMenuOpen(false); setGarageOpen(false); }}
+            onOpenGarage={() => { setGarageOpen((v) => !v); setMenuOpen(false); setRoomOpen(false); }}
             onSelectCity={handleSelectCity}
             onSelectMode={handleSelectMode}
             onStartVoice={handleStartVoice}
@@ -517,6 +578,15 @@ export default function App() {
             }
             onSelectTarget={(targetId) => setHud((p) => ({ ...p, targetId }))}
           />
+          {garageOpen && (
+            <GaragePanel
+              npr={hud.npr}
+              upgrades={upgrades}
+              onUpgrade={handleBuyUpgrade}
+              onColor={handleBikeColor}
+              onClose={() => setGarageOpen(false)}
+            />
+          )}
           {roomOpen && roomInfo && (
             <RoomPanel
               room={roomInfo}

@@ -1,45 +1,26 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { useAnimations, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SOCIAL_SPOTS } from '../data/kathmandu';
+import { LocalPerson } from '../models/Characters';
+import { StaticBatch } from './StaticBatch';
 
 function AnimatedLocal({
   x,
   y = 0,
   z,
   yaw,
-  modelUrl,
+  variant,
   waveActive
 }: {
   x: number;
   y?: number;
   z: number;
   yaw: number;
-  modelUrl: string;
+  variant: number;
   waveActive?: boolean;
 }) {
   const grp = useRef<THREE.Group>(null);
-  const { scene, animations } = useGLTF(modelUrl);
-  const cloned = useMemo(() => {
-    const c = cloneSkinned(scene);
-    c.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
-    });
-    return c;
-  }, [scene]);
-  const { actions, names } = useAnimations(animations, grp);
-
-  useEffect(() => {
-    const idleClip = names.find((n) => /idle/i.test(n)) || names[0];
-    if (idleClip && actions[idleClip]) {
-      actions[idleClip]!.reset().fadeIn(0.2).play();
-    }
-  }, [actions, names]);
 
   useFrame((state) => {
     if (!grp.current) return;
@@ -51,7 +32,7 @@ function AnimatedLocal({
 
   return (
     <group ref={grp} position={[x, y, z]} rotation={[0, yaw, 0]}>
-      <primitive object={cloned} scale={0.95} />
+      <LocalPerson variant={variant} phase={variant * 0.9} />
     </group>
   );
 }
@@ -64,8 +45,8 @@ function SteamPuffs({ x, y, z }: { x: number; y: number; z: number }) {
       if (!m) return;
       const phase = ((t * 0.55 + i * 0.33) % 1);
       m.position.set(x + Math.sin(t + i) * 0.08, y + phase * 1.2, z);
-      m.scale.setScalar(0.12 + phase * 0.28);
-      (m.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.42;
+      m.scale.setScalar(0.06 + phase * 0.3);
+      (m.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.035;
     });
   });
 
@@ -123,10 +104,11 @@ export function CourtyardSocial({ shakingHands }: { shakingHands: boolean }) {
     <group name="courtyard-social">
       {/* Basantapur Chiya & Momo Stall */}
       <group position={[stall.x, 0, stall.z]}>
+        <StaticBatch>
         {/* Wooden counter */}
         <mesh position={[0, 0.52, 0]} castShadow receiveShadow>
           <boxGeometry args={[4.4, 1.04, 1.4]} />
-          <meshStandardMaterial color="#6b3f23" roughness={0.85} />
+          <meshStandardMaterial color="#4b3222" roughness={0.85} />
         </mesh>
         {/* Steel counter top */}
         <mesh position={[0, 1.06, 0]} receiveShadow>
@@ -136,7 +118,7 @@ export function CourtyardSocial({ shakingHands }: { shakingHands: boolean }) {
         {/* Striped terracotta & cream canopy */}
         <mesh position={[0, 2.85, 0.15]} rotation={[0.14, 0, 0]} castShadow>
           <boxGeometry args={[4.8, 0.16, 2.4]} />
-          <meshStandardMaterial color="#9f2b1f" roughness={0.78} />
+          <meshStandardMaterial color="#6d2a20" roughness={0.9} />
         </mesh>
         {[[-2.1, 0.65], [2.1, 0.65], [-2.1, -0.65], [2.1, -0.65]].map(([px, pz], i) => (
           <mesh key={i} position={[px, 1.42, pz]} castShadow>
@@ -154,31 +136,34 @@ export function CourtyardSocial({ shakingHands }: { shakingHands: boolean }) {
           <cylinderGeometry args={[0.18, 0.24, 0.34, 12]} />
           <meshStandardMaterial color="#c89d3c" metalness={0.82} roughness={0.24} />
         </mesh>
+        </StaticBatch>
         <SteamPuffs x={-1.0} y={1.58} z={0.05} />
         <SteamPuffs x={0.9} y={1.42} z={0.1} />
         <pointLight position={[0, 2.5, 0.2]} color="#ffcc80" intensity={5} distance={9} decay={2} />
       </group>
 
       {/* Shopkeeper Didi behind counter */}
-      <AnimatedLocal x={SOCIAL_SPOTS.shopkeeper.x} z={SOCIAL_SPOTS.shopkeeper.z} yaw={0} modelUrl="/assets/michelle.glb" />
+      <AnimatedLocal x={SOCIAL_SPOTS.shopkeeper.x} z={SOCIAL_SPOTS.shopkeeper.z} yaw={0} variant={1} />
 
       {/* Courtyard Tea Tables */}
+      <StaticBatch>
       <TeaTable x={SOCIAL_SPOTS.table1.x} z={SOCIAL_SPOTS.table1.z} />
       <TeaTable x={SOCIAL_SPOTS.table2.x} z={SOCIAL_SPOTS.table2.z} />
+      </StaticBatch>
 
       {/* Locals hanging out, talking, and ready to greet/shake hands */}
       <AnimatedLocal
         x={SOCIAL_SPOTS.localFriend.x}
         z={SOCIAL_SPOTS.localFriend.z}
         yaw={-0.7}
-        modelUrl="/assets/michelle.glb"
+        variant={0}
         waveActive={shakingHands}
       />
       <AnimatedLocal
         x={SOCIAL_SPOTS.localGuest.x}
         z={SOCIAL_SPOTS.localGuest.z}
         yaw={-1.9}
-        modelUrl="/assets/michelle.glb"
+        variant={4}
         waveActive={shakingHands}
       />
       {/* Home Host Aama waiting inside the Newari home */}
@@ -186,7 +171,7 @@ export function CourtyardSocial({ shakingHands }: { shakingHands: boolean }) {
         x={SOCIAL_SPOTS.hostInside.x}
         z={SOCIAL_SPOTS.hostInside.z}
         yaw={0.4}
-        modelUrl="/assets/michelle.glb"
+        variant={3}
         waveActive={shakingHands}
       />
 
@@ -198,8 +183,8 @@ export function CourtyardSocial({ shakingHands }: { shakingHands: boolean }) {
         const ly = 3.55 - Math.sin(t * Math.PI) * 0.48;
         return (
           <mesh key={`lant-${i}`} position={[lx, ly, lz]}>
-            <sphereGeometry args={[0.11, 8, 8]} />
-            <meshBasicMaterial color="#ffe29a" />
+            <sphereGeometry args={[0.055, 10, 8]} />
+            <meshStandardMaterial color="#e9d9b4" emissive="#ffbe6b" emissiveIntensity={0.9} />
           </mesh>
         );
       })}

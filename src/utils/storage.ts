@@ -11,6 +11,9 @@ export interface SaveProgress {
   wins: number;
   lastCity: CityId;
   bestRaceSec: number | null;
+  engineLevel: number;
+  gripLevel: number;
+  bikeColor: string;
 }
 
 const KEY = 'yatra.kathmandu.save.v1';
@@ -25,7 +28,10 @@ export const DEFAULT_SAVE: SaveProgress = {
   missionsCompleted: 0,
   wins: 0,
   lastCity: 'kathmandu',
-  bestRaceSec: null
+  bestRaceSec: null,
+  engineLevel: 1,
+  gripLevel: 1,
+  bikeColor: '#14532d'
 };
 
 export function loadProgress(): SaveProgress {

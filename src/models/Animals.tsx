@@ -4,6 +4,7 @@ import { useAnimations, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { BuildingFootprint } from '../types';
+import { hitsBuilding, hitsMonument } from '../utils/collision';
 
 /** Sculpted Kathmandu street cow with gentle head-nod idle animation */
 export function StreetCow({ x, z, yaw = 0, coat = '#ddd5c7' }: { x: number; z: number; yaw?: number; coat?: string }) {
@@ -131,17 +132,10 @@ export function RealHorseGLB({
     const probeZ = s.z + Math.cos(s.yaw) * 3.8;
     let blocked =
       Math.hypot(probeX, probeZ) > 28 ||
-      Math.hypot(probeX - -24, probeZ - 18) < 9.5 ||
+      hitsMonument(probeX, probeZ, 1.2) ||
       (probeX > 4.5 && probeX < 19.5 && probeZ > -12.5 && probeZ < 0.5);
 
-    if (!blocked) {
-      for (const b of buildings) {
-        if (Math.hypot(probeX - b.cx, probeZ - b.cz) < 6.5) {
-          blocked = true;
-          break;
-        }
-      }
-    }
+    if (!blocked) blocked = hitsBuilding(probeX, probeZ, buildings, 1.2);
 
     if (blocked) {
       s.yaw += 1.6 * dt * 2.2;

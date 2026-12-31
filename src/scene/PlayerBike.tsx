@@ -1,9 +1,10 @@
-import { Suspense, useEffect, useRef } from 'react';
+import { memo, Suspense, useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { RigidBody, CuboidCollider, RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
 import { getFloorHeight, HOME_BOUNDS, LANDMARKS, SOCIAL_SPOTS, WEATHER_PRESETS } from '../data/kathmandu';
+import { hitsBuilding, hitsMonument } from '../utils/collision';
 import { NepaliRider } from '../models/Characters';
 import { BulletMotorcycle } from '../models/Vehicles';
 import { BuildingFootprint, CameraMode, HomeState, LandmarkPin, WeatherMode } from '../types';
@@ -55,13 +56,25 @@ function getNearestInteract(px: number, py: number, pz: number, homeState: HomeS
   return { id: '', prompt: '' };
 }
 
-export function PlayerBike({
+/** Keys typed into a form field must not drive the bike */
+export function isTyping(e: KeyboardEvent) {
+  const el = e.target as HTMLElement | null;
+  return !!el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+}
+
+export const PlayerBike = memo(function PlayerBike({
+  active,
+  color,
+  focus,
   cameraMode,
   weatherMode,
   headlightOn,
   targetId,
   buildings,
   homeState,
+  engineLevel = 1,
+  gripLevel = 1,
+  bikeColor = '#16241c',
   onToggleHome,
   onBuy,
   onShakeHands,
@@ -70,12 +83,19 @@ export function PlayerBike({
   onPins,
   onToast
 }: {
+  /** False while the lobby is open: input is ignored and the camera circles the bike */
+  active: boolean;
+  color: string;
+  focus: React.MutableRefObject<{ x: number; z: number }>;
   cameraMode: CameraMode;
   weatherMode: WeatherMode;
   headlightOn: boolean;
   targetId: string;
   buildings: BuildingFootprint[];
   homeState: HomeState;
+  engineLevel?: number;
+  gripLevel?: number;
+  bikeColor?: string;
   onToggleHome: (key: keyof HomeState) => void;
   onBuy: (item: 'chiya' | 'momo') => void;
   onShakeHands: (name: string) => void;
@@ -111,11 +131,14 @@ export function PlayerBike({
   const homeRef = useRef(homeState);
   homeRef.current = homeState;
 
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const lastReport = useRef(0);
   const projVec = useRef(new THREE.Vector3());
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      if (!activeRef.current || isTyping(e)) return;
       soundEngine.init();
       const k = e.key.toLowerCase();
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
@@ -250,8 +273,10 @@ export function PlayerBike({
     const brake = !!k[' '];
 
     if (mounted.current) {
-      const maxSpd = k['shift'] ? 24 : 17;
-      const accel = 16 * grip;
+      const bonusSpd = (engineLevel - 1) * 4.2;
+      const bonusGrip = 1 + (gripLevel - 1) * 0.22;
+      const maxSpd = (k['shift'] ? 24 : 17) + bonusSpd;
+      const accel = 16 * grip * bonusGrip;
       if (brake) speed.current *= Math.pow(0.04, dt);
       else if (throttle !== 0) speed.current += throttle * accel * dt;
       else speed.current *= Math.pow(0.16, dt);
@@ -293,13 +318,9 @@ export function PlayerBike({
     const nz = pos.current.z - Math.cos(yaw.current) * speed.current * dt;
 
     // Collide with OSM buildings
-    let blocked = false;
-    for (const b of buildings) {
-      if (Math.hypot(nx - b.cx, nz - b.cz) < 4.2) {
-        blocked = true;
-        break;
-      }
-    }
+    // A step that leads out of a wall is always allowed, so nobody gets stuck
+    const stuck = hitsBuilding(pos.current.x, pos.current.z, buildings, 0.55) || hitsMonument(pos.current.x, pos.current.z);
+    let blocked = !stuck && (hitsBuilding(nx, nz, buildings, 0.55) || hitsMonument(nx, nz));
 
     // Collide with Interactive Newari Home walls (only open doorway lets you enter!)
     const { minX, maxX, minZ, maxZ, doorX, doorHalfW } = HOME_BOUNDS;
@@ -350,6 +371,8 @@ export function PlayerBike({
       visualRef.current.position.copy(pos.current);
       visualRef.current.rotation.y = yaw.current;
     }
+    focus.current.x = pos.current.x;
+    focus.current.z = pos.current.z;
     if (body) {
       body.setNextKinematicTranslation(pos.current);
       body.setNextKinematicRotation(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw.current, 0)));
@@ -362,7 +385,7 @@ export function PlayerBike({
 
     // Roll wheels forward cleanly around local X axis
     if (mounted.current) {
-      const spin = (speed.current * dt) / 0.34;
+      const spin = (speed.current * dt) / 0.333;
       if (frontWheelRef.current) frontWheelRef.current.rotation.x -= spin;
       if (rearWheelRef.current) rearWheelRef.current.rotation.x -= spin;
     }
@@ -377,15 +400,21 @@ export function PlayerBike({
     const py = pos.current.y;
     const pz = pos.current.z;
 
-    if (cameraMode === 'fpv') {
+    if (!activeRef.current) {
+      const a = 0.35 + Math.sin(state.clock.elapsedTime * 0.25) * 0.1;
+      camera.position.set(px + Math.sin(a) * 3.4, 1.05, pz - Math.cos(a) * 3.4);
+      // Look past the bike so it sits to the right of the lobby panel
+      camLookAt.current.set(px + Math.cos(a) * 1.25, 1.0, pz + Math.sin(a) * 1.25);
+      camera.lookAt(camLookAt.current);
+    } else if (cameraMode === 'fpv') {
       const head = new THREE.Vector3(px, py + 0.92, pz);
       const look = head.clone().add(new THREE.Vector3(-Math.sin(yaw.current) * 14, -0.25, -Math.cos(yaw.current) * 14));
       camera.position.lerp(head, 1 - Math.exp(-16 * dt));
       camLookAt.current.lerp(look, 1 - Math.exp(-16 * dt));
       camera.lookAt(camLookAt.current);
     } else {
-      const dist = cameraMode === 'close' ? 4.6 : 7.4;
-      const height = cameraMode === 'close' ? 2.1 : 3.2;
+      const dist = cameraMode === 'close' ? 3.3 : 5.2;
+      const height = cameraMode === 'close' ? 1.0 : 1.45;
       const viewYaw = yaw.current + camOrbitYaw.current;
       const desired = new THREE.Vector3(
         px + Math.sin(viewYaw) * dist,
@@ -393,7 +422,7 @@ export function PlayerBike({
         pz + Math.cos(viewYaw) * dist
       );
       camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
-      camLookAt.current.lerp(new THREE.Vector3(px, py + 0.55, pz), 1 - Math.exp(-12 * dt));
+      camLookAt.current.lerp(new THREE.Vector3(px, py + 0.62, pz), 1 - Math.exp(-12 * dt));
       camera.lookAt(camLookAt.current);
     }
 
@@ -402,7 +431,7 @@ export function PlayerBike({
       spotRef.current.target.updateMatrixWorld();
     }
 
-    if (state.clock.elapsedTime - lastReport.current > 0.08) {
+    if (activeRef.current && state.clock.elapsedTime - lastReport.current > 0.08) {
       lastReport.current = state.clock.elapsedTime;
       let nearest = LANDMARKS[0];
       let minD = Infinity;
@@ -469,7 +498,7 @@ export function PlayerBike({
           <spotLight
             ref={spotRef}
             position={[0, 0.45, -1.0]}
-            intensity={headlightOn ? 18 : 0}
+            intensity={headlightOn ? 90 : 0}
             distance={45}
             angle={Math.PI / 5}
             penumbra={0.5}
@@ -478,15 +507,15 @@ export function PlayerBike({
 
           {/* Detailed Bullet 350 Motorcycle (modular src/models/Vehicles.tsx) */}
           <group ref={bikeMeshRef}>
-            <BulletMotorcycle frontWheelRef={frontWheelRef} rearWheelRef={rearWheelRef} />
+            <BulletMotorcycle frontWheelRef={frontWheelRef} rearWheelRef={rearWheelRef} paint={bikeColor} />
           </group>
 
           {/* Custom Everyday Nepali Motorcycle Rider (proper seated, walking, kick & punch joints) */}
           <Suspense fallback={null}>
-            <NepaliRider speedRef={speed} mountedRef={mounted} waveRef={waveRef} attackRef={attackRef} />
+            <NepaliRider color={color} speedRef={speed} mountedRef={mounted} waveRef={waveRef} attackRef={attackRef} />
           </Suspense>
         </group>
       </group>
     </>
   );
-}
+});

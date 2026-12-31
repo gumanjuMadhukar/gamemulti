@@ -1,209 +1,230 @@
 import { useMemo } from 'react';
-import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { StaticBatch } from '../scene/StaticBatch';
+
+type P3 = [number, number, number];
+
+/** Round tube through points: frames, exhausts and handlebars */
+function Tube({ pts, r, children, seg = 24 }: { pts: P3[]; r: number; seg?: number; children: React.ReactNode }) {
+  const geo = useMemo(() => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)), false, 'catmullrom', 0.3), seg, r, 8), []);
+  return <mesh geometry={geo} castShadow>{children}</mesh>;
+}
+
+const Chrome = () => <meshStandardMaterial color="#c9ccd0" metalness={1} roughness={0.2} />;
+const Black = () => <meshStandardMaterial color="#141416" metalness={0.4} roughness={0.6} />;
+const Rubber = () => <meshStandardMaterial color="#131313" roughness={0.95} />;
+const Alloy = () => <meshStandardMaterial color="#8b8f94" metalness={0.8} roughness={0.4} />;
 
 export function BikeWheel() {
   return (
-    <group>
+    <StaticBatch>
       <mesh rotation={[0, Math.PI / 2, 0]} castShadow>
-        <torusGeometry args={[0.32, 0.085, 14, 28]} />
-        <meshStandardMaterial color="#18181b" roughness={0.88} />
+        <torusGeometry args={[0.285, 0.048, 12, 40]} />
+        <Rubber />
+      </mesh>
+      <mesh rotation={[0, Math.PI / 2, 0]}>
+        <torusGeometry args={[0.243, 0.014, 8, 40]} />
+        <Chrome />
       </mesh>
       <mesh rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.24, 0.24, 0.08, 16]} />
-        <meshStandardMaterial color="#d4d4d8" metalness={0.88} roughness={0.2} />
+        <cylinderGeometry args={[0.045, 0.045, 0.15, 14]} />
+        <Alloy />
       </mesh>
-      {[0, Math.PI / 3, (2 * Math.PI) / 3].map((ang, i) => (
-        <mesh key={i} rotation={[ang, 0, 0]}>
-          <boxGeometry args={[0.02, 0.56, 0.02]} />
-          <meshStandardMaterial color="#e4e4e7" metalness={0.9} roughness={0.2} />
-        </mesh>
-      ))}
-    </group>
+      <mesh rotation={[0, 0, Math.PI / 2]} position={[-0.055, 0, 0]}>
+        <cylinderGeometry args={[0.105, 0.105, 0.006, 24]} />
+        <Alloy />
+      </mesh>
+      {Array.from({ length: 28 }, (_, i) => {
+        const a = (i / 28) * Math.PI * 2;
+        return (
+          <mesh key={i} position={[(i % 2 ? 1 : -1) * 0.02, Math.cos(a) * 0.14, Math.sin(a) * 0.14]} rotation={[a + (i % 4 < 2 ? 0.22 : -0.22), 0, 0]}>
+            <cylinderGeometry args={[0.0018, 0.0018, 0.21, 3]} />
+            <Chrome />
+          </mesh>
+        );
+      })}
+    </StaticBatch>
   );
 }
 
+function Fender({ z, from, to, color }: { z: number; from: number; to: number; color: string }) {
+  const geo = useMemo(() => {
+    const g = new THREE.CylinderGeometry(0.365, 0.365, 0.13, 20, 1, true, from, to - from);
+    g.rotateZ(Math.PI / 2);
+    return g;
+  }, [from, to]);
+  return (
+    <mesh geometry={geo} position={[0, 0.333, z]} castShadow>
+      <meshStandardMaterial color={color} metalness={0.45} roughness={0.28} side={THREE.DoubleSide} />
+    </mesh>
+  );
+}
+
+/** Classic 350 single. Built in ground coordinates, then dropped 0.72 m to the vehicle origin. Faces -z. */
 export function BulletMotorcycle({
-  frontWheelRef,
-  rearWheelRef
+  frontWheelRef, rearWheelRef, paint = '#16241c'
 }: {
   frontWheelRef?: React.RefObject<THREE.Group>;
   rearWheelRef?: React.RefObject<THREE.Group>;
+  paint?: string;
 }) {
+  const tank = useMemo(() => {
+    const g = new THREE.SphereGeometry(1, 28, 18);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const z = p.getZ(i);
+      // Teardrop: broad at the headstock, narrow at the seat, flat underneath
+      p.setXYZ(i, p.getX(i) * (0.155 - z * 0.045), Math.max(-0.55, p.getY(i)) * 0.135, z * 0.31);
+    }
+    g.computeVertexNormals();
+    return g;
+  }, []);
+  const seat = useMemo(() => {
+    const s = new THREE.Shape();
+    s.moveTo(-0.13, 0); s.quadraticCurveTo(-0.15, 0.075, 0, 0.085); s.quadraticCurveTo(0.15, 0.075, 0.13, 0); s.closePath();
+    const g = new THREE.ExtrudeGeometry(s, { depth: 0.62, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.03, bevelSegments: 3, curveSegments: 10 });
+    return g;
+  }, []);
+  const Paint = () => <meshStandardMaterial color={paint} metalness={0.45} roughness={0.22} />;
+
   return (
-    <group position={[0, -0.32, 0]}>
-      <group ref={rearWheelRef} position={[0, 0, 0.76]}>
-        <BikeWheel />
-      </group>
-      <group ref={frontWheelRef} position={[0, 0, -0.82]}>
-        <BikeWheel />
-      </group>
-      <mesh position={[0, 0.25, -0.02]} castShadow>
-        <boxGeometry args={[0.26, 0.34, 1.25]} />
-        <meshStandardMaterial color="#1f2937" metalness={0.68} roughness={0.35} />
-      </mesh>
-      {[-0.12, 0.12].map((fx, i) => (
-        <mesh key={`fork-${i}`} position={[fx, 0.42, -0.72]} rotation={[0.28, 0, 0]}>
-          <cylinderGeometry args={[0.025, 0.025, 0.88, 8]} />
-          <meshStandardMaterial color="#d4d4d8" metalness={0.92} roughness={0.18} />
-        </mesh>
-      ))}
-      <mesh position={[0, 0.56, -0.22]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-        <capsuleGeometry args={[0.19, 0.36, 8, 16]} />
-        <meshStandardMaterial color="#14532d" metalness={0.78} roughness={0.18} />
-      </mesh>
-      <mesh position={[0, 0.52, 0.38]} castShadow>
-        <boxGeometry args={[0.38, 0.14, 0.72]} />
-        <meshStandardMaterial color="#2b1e16" roughness={0.88} />
-      </mesh>
-      {[-0.2, 0.2].map((sx, i) => (
-        <mesh key={`panel-${i}`} position={[sx, 0.34, 0.18]} castShadow>
-          <boxGeometry args={[0.14, 0.24, 0.36]} />
-          <meshStandardMaterial color="#14532d" metalness={0.72} roughness={0.25} />
-        </mesh>
-      ))}
-      {[-0.18, 0.18].map((sx, i) => (
-        <mesh key={`shock-${i}`} position={[sx, 0.24, 0.62]} rotation={[0.32, 0, 0]}>
-          <cylinderGeometry args={[0.032, 0.032, 0.44, 8]} />
-          <meshStandardMaterial color="#e4e4e7" metalness={0.92} roughness={0.18} />
-        </mesh>
-      ))}
-      <mesh position={[0, 0.44, 0.86]} rotation={[0.55, 0, 0]}>
-        <boxGeometry args={[0.24, 0.22, 0.08]} />
-        <meshStandardMaterial color="#14532d" metalness={0.6} roughness={0.3} />
-      </mesh>
-      <mesh position={[0, 0.36, 0.94]}>
-        <boxGeometry args={[0.22, 0.12, 0.03]} />
-        <meshStandardMaterial color="#b91c1c" roughness={0.5} />
-      </mesh>
-      <mesh position={[0.22, 0.12, 0.3]} rotation={[Math.PI / 2, 0, 0]}>
-        <cylinderGeometry args={[0.052, 0.072, 1.28, 12]} />
-        <meshStandardMaterial color="#e4e4e7" metalness={0.95} roughness={0.12} />
-      </mesh>
-      <mesh position={[0, 0.84, -0.58]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.024, 0.024, 0.86, 8]} />
-        <meshStandardMaterial color="#d4d4d8" metalness={0.9} roughness={0.18} />
-      </mesh>
-      <mesh position={[0, 0.66, -0.84]}>
-        <sphereGeometry args={[0.12, 14, 14]} />
-        <meshBasicMaterial color="#fff3c4" />
-      </mesh>
-      <mesh position={[0, 0.48, 0.88]}>
-        <boxGeometry args={[0.18, 0.09, 0.05]} />
-        <meshBasicMaterial color="#ef4444" />
-      </mesh>
+    <group position={[0, -0.72, 0]}>
+      <group ref={rearWheelRef} position={[0, 0.333, 0.68]}><BikeWheel /></group>
+      <group ref={frontWheelRef} position={[0, 0.333, -0.71]}><BikeWheel /></group>
+      <StaticBatch rebuildKey={paint}>
+        {/* Frame */}
+        <Tube r={0.018} pts={[[0, 0.93, -0.42], [0, 0.6, -0.3], [0, 0.27, -0.2], [0, 0.24, 0.2], [0, 0.4, 0.34]]}><Black /></Tube>
+        <Tube r={0.018} pts={[[0, 0.9, -0.4], [0, 0.76, 0], [0, 0.72, 0.3]]}><Black /></Tube>
+        {[-1, 1].map((s) => (
+          <group key={s}>
+            <Tube r={0.014} pts={[[s * 0.05, 0.74, 0.1], [s * 0.12, 0.74, 0.5], [s * 0.12, 0.7, 0.86]]}><Black /></Tube>
+            <Tube r={0.016} pts={[[s * 0.08, 0.36, 0.22], [s * 0.095, 0.335, 0.68]]}><Black /></Tube>
+            {/* Twin shocks */}
+            <Tube r={0.011} pts={[[s * 0.12, 0.7, 0.54], [s * 0.115, 0.36, 0.66]]}><Chrome /></Tube>
+            <Tube r={0.026} pts={[[s * 0.12, 0.66, 0.555], [s * 0.117, 0.46, 0.625]]}><Black /></Tube>
+            {/* Telescopic fork */}
+            <Tube r={0.017} pts={[[s * 0.085, 0.98, -0.44], [s * 0.085, 0.6, -0.6]]}><Chrome /></Tube>
+            <Tube r={0.025} pts={[[s * 0.085, 0.64, -0.585], [s * 0.085, 0.32, -0.71]]}><Alloy /></Tube>
+            {/* Handlebar, grip and mirror */}
+            <Tube r={0.011} pts={[[0, 1.0, -0.42], [s * 0.12, 1.05, -0.42], [s * 0.24, 1.09, -0.3], [s * 0.4, 1.085, -0.2]]}><Chrome /></Tube>
+            <Tube r={0.017} seg={4} pts={[[s * 0.29, 1.088, -0.265], [s * 0.41, 1.084, -0.195]]}><Rubber /></Tube>
+            <Tube r={0.005} pts={[[s * 0.25, 1.09, -0.3], [s * 0.34, 1.26, -0.32]]}><Chrome /></Tube>
+            <mesh position={[s * 0.36, 1.29, -0.32]} rotation={[Math.PI / 2, 0, 0]}><cylinderGeometry args={[0.058, 0.05, 0.02, 20]} /><Chrome /></mesh>
+            {/* Side cover, knee pad, foot peg, indicators */}
+            <mesh position={[s * 0.115, 0.55, 0.24]} rotation={[0, 0, Math.PI / 2]} scale={[1, 1, 1.25]} castShadow><cylinderGeometry args={[0.115, 0.125, 0.06, 24]} /><Paint /></mesh>
+            <mesh position={[s * 0.147, 0.85, -0.03]} scale={[0.012, 0.05, 0.12]}><sphereGeometry args={[1, 14, 10]} /><Rubber /></mesh>
+            <mesh position={[s * 0.2, 0.34, 0.1]} rotation={[0, 0, Math.PI / 2]}><cylinderGeometry args={[0.014, 0.014, 0.13, 8]} /><Rubber /></mesh>
+            {[-0.5, 0.95].map((z) => (
+              <mesh key={z} position={[s * 0.17, z < 0 ? 0.88 : 0.68, z]}><sphereGeometry args={[0.027, 10, 8]} /><meshStandardMaterial color="#c56a12" roughness={0.25} /></mesh>
+            ))}
+          </group>
+        ))}
+        {/* Engine: crankcase, finned barrel, head */}
+        <mesh position={[0, 0.35, 0.0]} castShadow><boxGeometry args={[0.2, 0.17, 0.4]} /><Alloy /></mesh>
+        {[-1, 1].map((s) => (
+          <mesh key={s} position={[s * 0.11, 0.35, s > 0 ? -0.06 : 0.02]} rotation={[0, 0, Math.PI / 2]} castShadow><cylinderGeometry args={[0.105, 0.115, 0.045, 24]} /><Chrome /></mesh>
+        ))}
+        {Array.from({ length: 10 }, (_, i) => (
+          <mesh key={i} position={[0, 0.455 + i * 0.025, -0.1 - i * 0.004]}><boxGeometry args={[i > 6 ? 0.2 : 0.18, 0.012, 0.19]} /><Alloy /></mesh>
+        ))}
+        <mesh position={[0, 0.57, -0.11]}><cylinderGeometry args={[0.07, 0.07, 0.26, 16]} /><Black /></mesh>
+        <Tube r={0.022} pts={[[0.03, 0.66, -0.2], [0.08, 0.56, -0.33], [0.12, 0.33, -0.24], [0.15, 0.27, 0.1]]}><Chrome /></Tube>
+        <Tube r={0.042} pts={[[0.155, 0.27, 0.1], [0.17, 0.29, 0.5], [0.175, 0.31, 0.95]]}><Chrome /></Tube>
+        {/* Tank with chrome filler and gold pinstripe */}
+        <mesh geometry={tank} position={[0, 0.86, -0.12]} castShadow><Paint /></mesh>
+        <mesh position={[0, 0.995, -0.14]}><cylinderGeometry args={[0.032, 0.036, 0.02, 18]} /><Chrome /></mesh>
+        {[-1, 1].map((s) => (
+          <mesh key={s} position={[s * 0.157, 0.885, -0.2]} rotation={[0, s * 0.1, 0]}><boxGeometry args={[0.004, 0.022, 0.13]} /><meshStandardMaterial color="#b8923f" metalness={0.9} roughness={0.3} /></mesh>
+        ))}
+        <mesh geometry={seat} position={[0, 0.77, 0.17]} castShadow><meshStandardMaterial color="#2c1e16" roughness={0.75} /></mesh>
+        {/* Arc angles run from the back of the wheel (0) over the top (PI/2) to the front (PI) */}
+        <Fender z={0.68} from={Math.PI * 0.13} to={Math.PI * 0.72} color={paint} />
+        <Fender z={-0.71} from={Math.PI * 0.14} to={Math.PI * 0.82} color={paint} />
+        {/* Headlamp nacelle and clocks */}
+        <mesh position={[0, 0.93, -0.53]} rotation={[Math.PI / 2, 0, 0]} castShadow><cylinderGeometry args={[0.085, 0.092, 0.13, 26]} /><Paint /></mesh>
+        <mesh position={[0, 0.93, -0.6]} rotation={[0, 0, 0]}><torusGeometry args={[0.092, 0.01, 8, 28]} /><Chrome /></mesh>
+        <mesh position={[0, 0.93, -0.6]} rotation={[0, Math.PI, 0]}><circleGeometry args={[0.088, 24]} /><meshStandardMaterial color="#fff6dc" emissive="#ffe2a8" emissiveIntensity={0.9} roughness={0.1} /></mesh>
+        <mesh position={[0, 1.03, -0.47]} rotation={[0.55, 0, 0]}><cylinderGeometry args={[0.045, 0.045, 0.035, 20]} /><Black /></mesh>
+        {/* Tail lamp and Bagmati number plate */}
+        <mesh position={[0, 0.71, 1.0]}><boxGeometry args={[0.1, 0.065, 0.05]} /><meshStandardMaterial color="#8f1010" emissive="#ff1a10" emissiveIntensity={0.7} roughness={0.25} /></mesh>
+        <mesh position={[0, 0.6, 1.03]} rotation={[-0.12, 0, 0]}><boxGeometry args={[0.19, 0.12, 0.008]} /><meshStandardMaterial color="#8c1c1c" roughness={0.5} /></mesh>
+      </StaticBatch>
     </group>
   );
 }
 
-/** Iconic Kathmandu Black & White Taxi with yellow roof sign */
-export function KathmanduTaxi() {
+function profile(points: [number, number][], width: number, bevel: number) {
+  const s = new THREE.Shape();
+  points.forEach(([z, y], i) => (i ? s.lineTo(z, y) : s.moveTo(z, y)));
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: width - bevel * 2, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 3 });
+  g.translate(0, 0, -(width - bevel * 2) / 2);
+  g.rotateY(-Math.PI / 2);
+  return g;
+}
+
+function CarWheels({ x, zs, r }: { x: number; zs: number[]; r: number }) {
   return (
-    <group>
-      {/* Lower black body */}
-      <mesh position={[0, 0.56, 0]} castShadow receiveShadow>
-        <boxGeometry args={[1.68, 0.56, 3.6]} />
-        <meshStandardMaterial color="#18181b" roughness={0.35} metalness={0.35} />
-      </mesh>
-      {/* Upper white roof & pillars */}
-      <mesh position={[0, 1.06, -0.1]} castShadow>
-        <boxGeometry args={[1.48, 0.5, 2.05]} />
-        <meshStandardMaterial color="#f4f4f5" roughness={0.42} metalness={0.15} />
-      </mesh>
-      {/* Glass windshield / windows */}
-      <mesh position={[0, 1.04, -0.1]}>
-        <boxGeometry args={[1.51, 0.36, 1.78]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.12} metalness={0.85} />
-      </mesh>
-      {/* Yellow TAXI sign on roof */}
-      <mesh position={[0, 1.38, 0.1]}>
-        <boxGeometry args={[0.52, 0.14, 0.2]} />
-        <meshStandardMaterial color="#facc15" emissive="#ca8a04" emissiveIntensity={0.4} />
-      </mesh>
-      {/* 4 Wheels */}
-      {[[-0.82, 1.12], [0.82, 1.12], [-0.82, -1.12], [0.82, -1.12]].map(([wx, wz], i) => (
-        <mesh key={i} position={[wx, 0.28, wz]} rotation={[0, 0, Math.PI / 2]} castShadow>
-          <cylinderGeometry args={[0.28, 0.28, 0.18, 12]} />
-          <meshStandardMaterial color="#18181b" roughness={0.9} />
-        </mesh>
-      ))}
-      {/* Headlights & Taillights */}
-      {[-0.56, 0.56].map((hx, i) => (
-        <mesh key={`hl-${i}`} position={[hx, 0.62, 1.81]}>
-          <boxGeometry args={[0.28, 0.14, 0.04]} />
-          <meshBasicMaterial color="#fff7cc" />
-        </mesh>
-      ))}
-      {[-0.56, 0.56].map((tx, i) => (
-        <mesh key={`tl-${i}`} position={[tx, 0.62, -1.81]}>
-          <boxGeometry args={[0.28, 0.14, 0.04]} />
-          <meshBasicMaterial color="#ef4444" />
-        </mesh>
-      ))}
-    </group>
+    <>
+      {zs.flatMap((z) => [-1, 1].map((s) => (
+        <group key={`${z}${s}`} position={[s * x, r, z]} rotation={[0, 0, Math.PI / 2]}>
+          <mesh castShadow><cylinderGeometry args={[r, r, 0.17, 22]} /><Rubber /></mesh>
+          <mesh><cylinderGeometry args={[r * 0.6, r * 0.6, 0.18, 14]} /><Alloy /></mesh>
+        </group>
+      )))}
+    </>
   );
 }
 
-/** Iconic Kathmandu Blue/White Safa Tempo (3-wheel electric micro-transport) */
+/** Small city hatchback, the shape of most Kathmandu taxis. Faces +z. */
+export function Hatchback({ color, taxi = false }: { color: string; taxi?: boolean }) {
+  const { body, cabin } = useMemo(() => ({
+    body: profile([[-1.62, 0.3], [-1.66, 0.62], [-1.56, 0.92], [0.72, 0.94], [1.42, 0.8], [1.62, 0.6], [1.62, 0.3]], 1.46, 0.06),
+    cabin: profile([[-1.5, 0.9], [-1.32, 1.36], [-1.1, 1.42], [0.02, 1.42], [0.2, 1.37], [0.78, 0.9]], 1.3, 0.05)
+  }), []);
+  const Paint = () => <meshStandardMaterial color={color} metalness={0.4} roughness={0.32} />;
+  return (
+    <StaticBatch rebuildKey={color}>
+      <mesh geometry={body} castShadow><Paint /></mesh>
+      <mesh geometry={cabin} castShadow><meshStandardMaterial color="#141a1f" metalness={0.6} roughness={0.12} /></mesh>
+      <mesh position={[0, 1.465, -0.55]} castShadow><boxGeometry args={[1.22, 0.05, 1.18]} /><meshStandardMaterial color={taxi ? '#e9e7e0' : color} metalness={0.35} roughness={0.35} /></mesh>
+      {[-1, 1].map((s) => (
+        <group key={s}>
+          {/* Pillars between the windows */}
+          {[-1.12, -0.42].map((z) => <mesh key={z} position={[s * 0.655, 1.17, z]}><boxGeometry args={[0.015, 0.48, 0.07]} /><Paint /></mesh>)}
+          <mesh position={[s * 0.735, 0.62, -0.05]}><boxGeometry args={[0.012, 0.04, 2.5]} /><Black /></mesh>
+          <mesh position={[s * 0.78, 0.98, 0.52]}><boxGeometry args={[0.14, 0.1, 0.07]} /><Black /></mesh>
+          <mesh position={[s * 0.55, 0.68, 1.62]}><boxGeometry args={[0.28, 0.14, 0.1]} /><meshStandardMaterial color="#f5f1e4" emissive="#ffe9bd" emissiveIntensity={0.5} roughness={0.15} /></mesh>
+          <mesh position={[s * 0.6, 0.74, -1.68]}><boxGeometry args={[0.16, 0.24, 0.06]} /><meshStandardMaterial color="#7d1212" emissive="#ff1a10" emissiveIntensity={0.35} roughness={0.25} /></mesh>
+        </group>
+      ))}
+      <mesh position={[0, 0.36, 1.66]}><boxGeometry args={[1.42, 0.17, 0.12]} /><Black /></mesh>
+      <mesh position={[0, 0.36, -1.7]}><boxGeometry args={[1.42, 0.17, 0.12]} /><Black /></mesh>
+      <mesh position={[0, 0.56, 1.69]}><boxGeometry args={[0.6, 0.09, 0.03]} /><Black /></mesh>
+      <mesh position={[0, 0.36, 1.725]}><boxGeometry args={[0.44, 0.1, 0.01]} /><meshStandardMaterial color={taxi ? '#1d1d1d' : '#8c1c1c'} roughness={0.5} /></mesh>
+      {taxi && <mesh position={[0, 1.56, -0.4]}><boxGeometry args={[0.42, 0.13, 0.16]} /><meshStandardMaterial color="#e8b21c" emissive="#ffb300" emissiveIntensity={0.3} /></mesh>}
+      <CarWheels x={0.66} zs={[-1.05, 1.0]} r={0.29} />
+    </StaticBatch>
+  );
+}
+
+/** Safa Tempo: three-wheeled electric microbus. Faces +z. */
 export function NepaliTempo() {
+  const shell = useMemo(() => profile([[-1.5, 0.35], [-1.52, 1.66], [-1.4, 1.78], [0.75, 1.78], [0.98, 1.6], [1.3, 0.98], [1.42, 0.62], [1.36, 0.35]], 1.36, 0.06), []);
   return (
-    <group>
-      {/* Passenger cabin */}
-      <mesh position={[0, 0.72, -0.15]} castShadow>
-        <boxGeometry args={[1.42, 0.78, 2.3]} />
-        <meshStandardMaterial color="#1d4ed8" roughness={0.45} metalness={0.2} />
-      </mesh>
-      {/* White roof canopy */}
-      <mesh position={[0, 1.72, -0.05]} castShadow>
-        <boxGeometry args={[1.46, 0.12, 2.6]} />
-        <meshStandardMaterial color="#f1f5f9" roughness={0.6} />
-      </mesh>
-      {/* Front windshield cowl */}
-      <mesh position={[0, 1.18, 0.92]} rotation={[-0.2, 0, 0]} castShadow>
-        <boxGeometry args={[1.38, 0.9, 0.12]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.15} metalness={0.8} />
-      </mesh>
-      {/* Corner roof posts */}
-      {[[-0.66, 0.92], [0.66, 0.92], [-0.66, -1.2], [0.66, -1.2]].map(([px, pz], i) => (
-        <mesh key={i} position={[px, 1.38, pz]}>
-          <cylinderGeometry args={[0.035, 0.035, 0.72, 6]} />
-          <meshStandardMaterial color="#e2e8f0" metalness={0.7} />
-        </mesh>
+    <StaticBatch>
+      <mesh geometry={shell} castShadow><meshStandardMaterial color="#d8d9d4" metalness={0.2} roughness={0.45} /></mesh>
+      <mesh position={[0, 0.62, -0.1]}><boxGeometry args={[1.385, 0.34, 2.7]} /><meshStandardMaterial color="#24568a" metalness={0.25} roughness={0.42} /></mesh>
+      <mesh position={[0, 1.3, -0.35]}><boxGeometry args={[1.38, 0.46, 1.95]} /><meshStandardMaterial color="#141a1f" metalness={0.6} roughness={0.15} /></mesh>
+      <mesh position={[0, 1.31, 1.145]} rotation={[-0.475, 0, 0]}><boxGeometry args={[1.18, 0.56, 0.03]} /><meshStandardMaterial color="#141a1f" metalness={0.6} roughness={0.12} /></mesh>
+      {[-1, 1].map((s) => (
+        <group key={s}>
+          {[-0.95, -0.35, 0.25].map((z) => <mesh key={z} position={[s * 0.695, 1.3, z]}><boxGeometry args={[0.012, 0.48, 0.07]} /><meshStandardMaterial color="#d8d9d4" roughness={0.45} /></mesh>)}
+          <mesh position={[s * 0.45, 0.72, 1.42]} rotation={[Math.PI / 2, 0, 0]}><cylinderGeometry args={[0.09, 0.09, 0.05, 18]} /><meshStandardMaterial color="#f5f1e4" emissive="#ffe9bd" emissiveIntensity={0.5} /></mesh>
+        </group>
       ))}
-      {/* 3 Wheels (1 front, 2 rear) */}
-      <mesh position={[0, 0.25, 1.25]} rotation={[0, 0, Math.PI / 2]} castShadow>
-        <cylinderGeometry args={[0.25, 0.25, 0.18, 12]} />
-        <meshStandardMaterial color="#18181b" roughness={0.9} />
-      </mesh>
-      {[-0.72, 0.72].map((wx, i) => (
-        <mesh key={i} position={[wx, 0.25, -0.78]} rotation={[0, 0, Math.PI / 2]} castShadow>
-          <cylinderGeometry args={[0.25, 0.25, 0.18, 12]} />
-          <meshStandardMaterial color="#18181b" roughness={0.9} />
-        </mesh>
-      ))}
-    </group>
+      <mesh position={[0, 0.25, 1.05]} rotation={[0, 0, Math.PI / 2]} castShadow><cylinderGeometry args={[0.25, 0.25, 0.14, 20]} /><Rubber /></mesh>
+      <CarWheels x={0.62} zs={[-0.95]} r={0.26} />
+    </StaticBatch>
   );
-}
-
-/** High-poly PBR GLB car wrapper */
-export function RealCarGLB({ tint }: { tint: string }) {
-  const { scene } = useGLTF('/assets/car.glb', '/draco/');
-  const cloned = useMemo(() => {
-    const c = scene.clone(true);
-    c.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) {
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        const mat = mesh.material as THREE.MeshStandardMaterial;
-        if (mat && /body/i.test(mesh.name)) {
-          mesh.material = mat.clone();
-          (mesh.material as THREE.MeshStandardMaterial).color.set(tint);
-        }
-      }
-    });
-    return c;
-  }, [scene, tint]);
-
-  return <primitive object={cloned} scale={0.9} />;
 }

@@ -1,68 +1,31 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { useAnimations, useGLTF } from '@react-three/drei';
+import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RealHorseGLB, StreetCow, StreetDog } from '../models/Animals';
-import { NepaliMan, NepaliWoman } from '../models/Characters';
-import { KathmanduTaxi, NepaliTempo, RealCarGLB } from '../models/Vehicles';
+import { LocalPerson } from '../models/Characters';
+import { Hatchback, NepaliTempo } from '../models/Vehicles';
 import { BuildingFootprint, RoadSeg } from '../types';
+import { hitsBuilding, hitsMonument } from '../utils/collision';
 
-function RealPedestrian({
-  x,
-  z,
-  yaw,
-  speed,
-  modelUrl,
-  buildings
-}: {
-  x: number;
-  z: number;
-  yaw: number;
-  speed: number;
-  modelUrl: string;
-  buildings: BuildingFootprint[];
+function Pedestrian({ x, z, yaw, speed, variant, buildings }: {
+  x: number; z: number; yaw: number; speed: number; variant: number; buildings: BuildingFootprint[];
 }) {
   const grp = useRef<THREE.Group>(null);
-  const { scene, animations } = useGLTF(modelUrl);
-  const cloned = useMemo(() => {
-    const c = cloneSkinned(scene);
-    c.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
-    });
-    return c;
-  }, [scene]);
-
-  const { actions, names } = useAnimations(animations, grp);
   const state = useRef({ x, z, yaw });
-
-  useEffect(() => {
-    const walkClip = names.find((n) => /walk/i.test(n)) || names[0];
-    if (walkClip && actions[walkClip]) {
-      actions[walkClip]!.reset().fadeIn(0.2).play();
-    }
-  }, [actions, names]);
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
     const s = state.current;
-    const probeX = s.x + Math.sin(s.yaw) * 2.2;
-    const probeZ = s.z + Math.cos(s.yaw) * 2.2;
-    let blocked = Math.hypot(probeX, probeZ) > 95 || (probeX > 5 && probeX < 19 && probeZ > -12 && probeZ < 0);
-    if (!blocked) {
-      for (const b of buildings) {
-        if (Math.hypot(probeX - b.cx, probeZ - b.cz) < 5.0) {
-          blocked = true;
-          break;
-        }
-      }
-    }
-    if (blocked) {
-      s.yaw += 2.2 * dt;
-    } else {
+    const px = s.x + Math.sin(s.yaw) * 1.6;
+    const pz = s.z + Math.cos(s.yaw) * 1.6;
+    const blocked =
+      Math.hypot(px, pz) > 95 ||
+      (px > 5 && px < 19 && pz > -12 && pz < 1) ||
+      hitsMonument(px, pz) ||
+      hitsBuilding(px, pz, buildings, 0.6);
+    if (blocked) s.yaw += 2.2 * dt;
+    else {
       s.x += Math.sin(s.yaw) * speed * dt;
       s.z += Math.cos(s.yaw) * speed * dt;
     }
@@ -72,107 +35,57 @@ function RealPedestrian({
     }
   });
 
-  return (
-    <group ref={grp} position={[x, 0, z]}>
-      <primitive object={cloned} scale={0.95} />
-    </group>
-  );
+  return <group ref={grp} position={[x, 0, z]}><LocalPerson walking variant={variant} phase={variant * 0.31} /></group>;
 }
 
-function MovingVehicle({
-  seg,
-  offset,
-  kind,
-  tint
-}: {
-  seg: RoadSeg;
-  offset: number;
-  kind: 'car' | 'taxi' | 'tempo';
-  tint: string;
-}) {
+function MovingVehicle({ seg, offset, kind, tint }: { seg: RoadSeg; offset: number; kind: 'car' | 'taxi' | 'tempo'; tint: string }) {
   const ref = useRef<THREE.Group>(null);
   const tRef = useRef(offset);
   useFrame((_, rawDt) => {
-    const dt = Math.min(rawDt, 0.05);
-    const spd = kind === 'tempo' ? 0.14 : 0.22;
-    tRef.current = (tRef.current + dt * spd) % 1;
+    // Constant street speed in m/s, whatever the segment length
+    const spd = kind === 'tempo' ? 4.2 : 6;
+    tRef.current = (tRef.current + (Math.min(rawDt, 0.05) * spd) / seg.len) % 1;
     const d = (tRef.current - 0.5) * seg.len;
-    if (ref.current) {
-      ref.current.position.set(seg.x + Math.sin(seg.rotY) * d, 0, seg.z + Math.cos(seg.rotY) * d);
-      ref.current.rotation.y = seg.rotY + (kind === 'car' ? Math.PI : 0);
-    }
+    ref.current?.position.set(seg.x + Math.sin(seg.rotY) * d - Math.cos(seg.rotY) * 1.2, 0, seg.z + Math.cos(seg.rotY) * d + Math.sin(seg.rotY) * 1.2);
   });
-
   return (
-    <group ref={ref}>
-      {kind === 'taxi' && <KathmanduTaxi />}
-      {kind === 'tempo' && <NepaliTempo />}
-      {kind === 'car' && <RealCarGLB tint={tint} />}
+    <group ref={ref} rotation={[0, seg.rotY, 0]}>
+      {kind === 'tempo' ? <NepaliTempo /> : <Hatchback color={tint} taxi={kind === 'taxi'} />}
     </group>
   );
 }
 
-export function StreetLife({
-  roads,
-  buildings = []
-}: {
-  roads: RoadSeg[];
-  buildings?: BuildingFootprint[];
-}) {
-  const peds = useMemo(
-    () =>
-      Array.from({ length: 12 }, (_, i) => ({
-        x: Math.cos(i * 1.15) * (14 + (i % 4) * 14),
-        z: Math.sin(i * 1.15) * (14 + (i % 4) * 14),
-        yaw: (i * 0.9) % (Math.PI * 2),
-        speed: 1.15 + (i % 3) * 0.22,
-        modelUrl: '/assets/michelle.glb'
-      })),
-    []
-  );
+const CAR_TINTS = ['#6d1f1c', '#23405f', '#b9bcbd', '#e4e2dc', '#2f4a40', '#33383e'];
 
-  const carSegs = useMemo(() => roads.filter((r) => r.len > 20).slice(0, 12), [roads]);
-  const carTints = ['#b91c1c', '#1d4ed8', '#eab308', '#f5f5f4', '#047857', '#334155'];
+export function StreetLife({ roads, buildings = [], people, vehicles }: {
+  roads: RoadSeg[]; buildings?: BuildingFootprint[]; people: number; vehicles: number;
+}) {
+  const peds = useMemo(() => Array.from({ length: people }, (_, i) => ({
+    x: Math.cos(i * 1.15 + 0.6) * (13 + (i % 4) * 9),
+    z: Math.sin(i * 1.15 + 0.6) * (13 + (i % 4) * 9),
+    yaw: (i * 0.9) % (Math.PI * 2),
+    speed: 1.25 + (i % 3) * 0.08,
+    variant: i
+  })), [people]);
+  const carSegs = useMemo(() => roads.filter((r) => r.len > 20).slice(0, vehicles), [roads, vehicles]);
 
   return (
     <group>
-      {peds.map((p, i) => (
-        <RealPedestrian key={`ped-${i}`} {...p} buildings={buildings} />
-      ))}
+      {peds.map((p, i) => <Pedestrian key={i} {...p} buildings={buildings} />)}
       {carSegs.map((seg, i) => (
-        <MovingVehicle
-          key={`veh-${i}`}
-          seg={seg}
-          offset={(i * 0.19) % 1}
-          kind={i % 3 === 0 ? 'taxi' : i % 3 === 1 ? 'tempo' : 'car'}
-          tint={carTints[i % carTints.length]}
-        />
+        <MovingVehicle key={i} seg={seg} offset={(i * 0.19) % 1} kind={i % 3 === 0 ? 'taxi' : i % 3 === 1 ? 'tempo' : 'car'} tint={i % 3 === 0 ? '#17181a' : CAR_TINTS[i % CAR_TINTS.length]} />
       ))}
-      {/* Authentic Local Nepali Men & Women standing/chatting around Basantapur */}
-      <group position={[-10.2, 0, 7.4]} rotation={[0, 0.9, 0]}>
-        <NepaliMan shirtColor="#1e3a8a" topi />
-      </group>
-      <group position={[-9.0, 0, 7.9]} rotation={[0, -1.8, 0]}>
-        <NepaliWoman kurtaColor="#be185d" shawlColor="#f59e0b" />
-      </group>
-      <group position={[14.8, 0, 4.2]} rotation={[0, 0.4, 0]}>
-        <NepaliMan shirtColor="#065f46" topi />
-      </group>
-      <group position={[15.8, 0, 3.6]} rotation={[0, -2.4, 0]}>
-        <NepaliWoman kurtaColor="#7c2d12" shawlColor="#fde047" />
-      </group>
-
-      {/* Sculpted Kathmandu Animals */}
-      <StreetCow x={-6.5} z={10.5} yaw={0.7} coat="#e2d9cb" />
-      <StreetCow x={17.5} z={7.2} yaw={-1.3} coat="#8b6b52" />
-      <StreetDog x={-3.5} z={2.2} yaw={0.4} coat="#9c6b43" />
-      <StreetDog x={8.5} z={1.5} yaw={-0.8} coat="#40352d" />
-      <RealHorseGLB x={-6} z={12} yaw={0.6} buildings={buildings} />
+      {/* Pairs chatting around the square */}
+      {([[-7.9, 7.4, 0.9, 3], [-7.0, 7.9, -1.9, 1], [14.8, 4.2, 0.4 + 1.6, 4], [15.8, 3.9, -1.3, 0]] as const).map(([x, z, yaw, v], i) => (
+        <group key={i} position={[x, 0, z]} rotation={[0, yaw, 0]}><LocalPerson variant={v} phase={i * 0.7} /></group>
+      ))}
+      <StreetCow x={-6.5} z={11.5} yaw={0.7} coat="#cfc4b2" />
+      <StreetCow x={17.5} z={8.6} yaw={-1.3} coat="#6f5642" />
+      <StreetDog x={-3.5} z={2.2} yaw={0.4} coat="#86623f" />
+      <StreetDog x={8.5} z={1.8} yaw={-0.8} coat="#40352d" />
+      <RealHorseGLB x={-2} z={16} yaw={0.6} buildings={buildings} />
     </group>
   );
 }
 
-useGLTF.preload('/assets/soldier.glb');
-useGLTF.preload('/assets/michelle.glb');
 useGLTF.preload('/assets/horse.glb');
-useGLTF.preload('/assets/car.glb', '/draco/');

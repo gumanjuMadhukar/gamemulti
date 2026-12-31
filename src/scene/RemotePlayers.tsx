@@ -35,7 +35,7 @@ function RemotePlayerMesh({
   return (
     <group ref={grp} position={[player.x, player.y, player.z]}>
       {player.mounted && <BulletMotorcycle />}
-      <NepaliRider speedRef={speedRef} mountedRef={mountedRef} waveRef={waveRef} />
+      <NepaliRider color={player.color} speedRef={speedRef} mountedRef={mountedRef} waveRef={waveRef} />
       <Html position={[0, 1.85, 0]} center distanceFactor={14}>
         <div className="remote-tag">
           <b>{player.name}</b>

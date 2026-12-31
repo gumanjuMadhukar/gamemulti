@@ -1,4 +1,4 @@
-export function Dustbin({ x, z, color = '#15803d' }: { x: number; z: number; color?: string }) {
+export function Dustbin({ x, z, color = '#2d5540' }: { x: number; z: number; color?: string }) {
   return (
     <group position={[x, 0, z]}>
       <mesh position={[0, 0.08, 0]} receiveShadow>
@@ -6,31 +6,12 @@ export function Dustbin({ x, z, color = '#15803d' }: { x: number; z: number; col
         <meshStandardMaterial color="#3f3f46" roughness={0.85} />
       </mesh>
       <mesh position={[0, 0.56, 0]} castShadow>
-        <cylinderGeometry args={[0.28, 0.24, 0.84, 12]} />
+        <cylinderGeometry args={[0.28, 0.24, 0.84, 20]} />
         <meshStandardMaterial color={color} roughness={0.62} metalness={0.25} />
       </mesh>
       <mesh position={[0, 1.0, 0]} castShadow>
         <cylinderGeometry args={[0.31, 0.29, 0.12, 12]} />
         <meshStandardMaterial color="#18181b" roughness={0.55} />
-      </mesh>
-    </group>
-  );
-}
-
-export function StreetBush({ x, z, scale = 1 }: { x: number; z: number; scale?: number }) {
-  return (
-    <group position={[x, 0, z]} scale={scale}>
-      <mesh position={[0, 0.42, 0]} castShadow>
-        <dodecahedronGeometry args={[0.55, 1]} />
-        <meshStandardMaterial color="#365314" roughness={0.94} />
-      </mesh>
-      <mesh position={[0.38, 0.32, 0.22]} castShadow>
-        <dodecahedronGeometry args={[0.4, 1]} />
-        <meshStandardMaterial color="#3f6212" roughness={0.94} />
-      </mesh>
-      <mesh position={[-0.35, 0.28, -0.2]} castShadow>
-        <dodecahedronGeometry args={[0.38, 1]} />
-        <meshStandardMaterial color="#4d7c0f" roughness={0.94} />
       </mesh>
     </group>
   );
@@ -59,12 +40,12 @@ export function IronRailing({ x, z, len = 6, rotY = 0 }: { x: number; z: number;
 }
 
 export function GarbageCluster({ x, z, seed }: { x: number; z: number; seed: number }) {
-  const colors = ['#cbd5e1', '#fef08a', '#60a5fa', '#78716c', '#fca5a5', '#3f3f46'];
+  const colors = ['#b9b6ac', '#a59a7c', '#6d7f8a', '#78716c', '#93827a', '#3f3f46'];
   return (
     <group position={[x, 0, z]}>
       <mesh position={[0, 0.19, 0]} scale={[1, 0.78, 0.92]} castShadow>
-        <dodecahedronGeometry args={[0.26, 0]} />
-        <meshStandardMaterial color={seed % 2 === 0 ? '#1e293b' : '#334155'} roughness={0.6} />
+        <icosahedronGeometry args={[0.24, 2]} />
+        <meshStandardMaterial color={seed % 2 === 0 ? '#17181a' : '#23262a'} roughness={0.6} />
       </mesh>
       <mesh position={[0.32, 0.13, 0.18]} rotation={[0, seed * 0.7, 0]} castShadow>
         <boxGeometry args={[0.34, 0.24, 0.28]} />
@@ -106,7 +87,7 @@ export function BrickStack({ x, z }: { x: number; z: number }) {
 export function StoneBollard({ x, z }: { x: number; z: number }) {
   return (
     <mesh position={[x, 0.42, z]} castShadow>
-      <cylinderGeometry args={[0.14, 0.18, 0.84, 8]} />
+      <cylinderGeometry args={[0.13, 0.17, 0.84, 16]} />
       <meshStandardMaterial color="#8c877f" roughness={0.92} />
     </mesh>
   );
@@ -120,8 +101,8 @@ export function TrafficCone({ x, z }: { x: number; z: number }) {
         <meshStandardMaterial color="#18181b" roughness={0.8} />
       </mesh>
       <mesh position={[0, 0.34, 0]} castShadow>
-        <coneGeometry args={[0.14, 0.56, 8]} />
-        <meshStandardMaterial color="#ea580c" roughness={0.5} />
+        <coneGeometry args={[0.14, 0.56, 20]} />
+        <meshStandardMaterial color="#b8501c" roughness={0.6} />
       </mesh>
     </group>
   );

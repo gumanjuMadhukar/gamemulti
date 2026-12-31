@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { HOME_BOUNDS } from '../data/kathmandu';
 import { HomeState } from '../types';
+import { StaticBatch, WorldBox } from './StaticBatch';
 
 function HingedWindow({
   x,
@@ -85,9 +86,11 @@ function HingedWindow({
 export function InteractiveHome({
   homeState,
   brickDiff,
-  brickNorm
+  brickNorm,
+  tile
 }: {
   homeState: HomeState;
+  tile: THREE.Texture;
   brickDiff: THREE.Texture;
   brickNorm: THREE.Texture;
 }) {
@@ -111,6 +114,9 @@ export function InteractiveHome({
 
   return (
     <group name="newari-interactive-home">
+      <pointLight position={[cx - 1.5, 2.7, cz]} color="#ffd599" intensity={6} distance={10} decay={2} />
+      <pointLight position={[cx, floorH + 2.7, cz]} color="#ffd599" intensity={6} distance={10} decay={2} />
+      <StaticBatch>
       {/* Ground floor interior stone/timber floor */}
       <mesh position={[cx, 0.04, cz]} receiveShadow>
         <boxGeometry args={[w, 0.08, d]} />
@@ -132,37 +138,34 @@ export function InteractiveHome({
           <meshStandardMaterial color={i % 2 === 0 ? '#b45309' : '#1e3a8a'} roughness={0.9} />
         </mesh>
       ))}
-      {/* Warm hanging ceiling lamps inside */}
-      <pointLight position={[cx - 1.5, 2.7, cz]} color="#ffd599" intensity={6} distance={10} decay={2} />
-      <pointLight position={[cx, floorH + 2.7, cz]} color="#ffd599" intensity={6} distance={10} decay={2} />
 
       {/* Back & Side Solid Walls */}
       <mesh position={[cx, totalH / 2, minZ]} castShadow receiveShadow>
-        <boxGeometry args={[w, totalH, 0.36]} />
-        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#e2c3b3" roughness={0.9} />
+        <WorldBox args={[w, totalH, 0.36]} />
+        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#ffe6d8" roughness={0.92} />
       </mesh>
       <mesh position={[minX, totalH / 2, cz]} castShadow receiveShadow>
-        <boxGeometry args={[0.36, totalH, d]} />
-        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#e2c3b3" roughness={0.9} />
+        <WorldBox args={[0.36, totalH, d]} />
+        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#ffe6d8" roughness={0.92} />
       </mesh>
       <mesh position={[maxX, totalH / 2, cz]} castShadow receiveShadow>
-        <boxGeometry args={[0.36, totalH, d]} />
-        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#e2c3b3" roughness={0.9} />
+        <WorldBox args={[0.36, totalH, d]} />
+        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#ffe6d8" roughness={0.92} />
       </mesh>
 
       {/* Front Wall (with Doorway Opening at x: 10.85..13.15, h: 0..2.75) */}
       <mesh position={[8.42, totalH / 2, maxZ]} castShadow receiveShadow>
-        <boxGeometry args={[4.85, totalH, 0.36]} />
-        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#e2c3b3" roughness={0.9} />
+        <WorldBox args={[4.85, totalH, 0.36]} />
+        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#ffe6d8" roughness={0.92} />
       </mesh>
       <mesh position={[15.58, totalH / 2, maxZ]} castShadow receiveShadow>
-        <boxGeometry args={[4.85, totalH, 0.36]} />
-        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#e2c3b3" roughness={0.9} />
+        <WorldBox args={[4.85, totalH, 0.36]} />
+        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#ffe6d8" roughness={0.92} />
       </mesh>
       {/* Lintel above front door up to 2nd floor roof */}
       <mesh position={[doorX, 2.75 + (totalH - 2.75) / 2, maxZ]} castShadow receiveShadow>
-        <boxGeometry args={[2.3, totalH - 2.75, 0.36]} />
-        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#e2c3b3" roughness={0.9} />
+        <WorldBox args={[2.3, totalH - 2.75, 0.36]} />
+        <meshStandardMaterial map={brickDiff} normalMap={brickNorm} color="#ffe6d8" roughness={0.92} />
       </mesh>
 
       {/* Carved Door Frame + Hinged Front Door */}
@@ -178,6 +181,7 @@ export function InteractiveHome({
         <boxGeometry args={[0.2, 2.76, 0.44]} />
         <meshStandardMaterial color="#3b2316" roughness={0.82} />
       </mesh>
+      </StaticBatch>
       <group ref={doorPivot} position={[doorX - 1.1, 0, doorZ + 0.04]}>
         <mesh position={[1.1, 1.36, 0]} castShadow>
           <boxGeometry args={[2.2, 2.72, 0.1]} />
@@ -195,6 +199,7 @@ export function InteractiveHome({
       <HingedWindow x={HOME_BOUNDS.winRight.x} y={HOME_BOUNDS.winRight.y} z={HOME_BOUNDS.winRight.z + 0.16} open={homeState.winRightOpen} />
       <HingedWindow x={HOME_BOUNDS.winUp.x} y={HOME_BOUNDS.winUp.y} z={HOME_BOUNDS.winUp.z + 0.16} open={homeState.winUpOpen} />
 
+      <StaticBatch>
       {/* 2nd Floor Slab (leaving cutout above the staircase on right side) */}
       <mesh position={[10.55, floorH, cz]} receiveShadow castShadow>
         <boxGeometry args={[9.1, 0.24, d]} />
@@ -242,14 +247,16 @@ export function InteractiveHome({
 
       {/* Sloped Traditional Newari Tiled Roof */}
       <mesh position={[cx, totalH + 1.15, cz + 2.7]} rotation={[0.38, 0, 0]} castShadow>
-        <boxGeometry args={[w + 1.8, 0.28, 6.2]} />
-        <meshStandardMaterial color="#4a2819" roughness={0.82} />
+        <WorldBox args={[w + 1.8, 0.28, 6.2]} tile={2.2} />
+        <meshStandardMaterial map={tile} roughness={0.9} />
       </mesh>
       <mesh position={[cx, totalH + 1.15, cz - 2.7]} rotation={[-0.38, 0, 0]} castShadow>
-        <boxGeometry args={[w + 1.8, 0.28, 6.2]} />
-        <meshStandardMaterial color="#4a2819" roughness={0.82} />
+        <WorldBox args={[w + 1.8, 0.28, 6.2]} tile={2.2} />
+        <meshStandardMaterial map={tile} roughness={0.9} />
       </mesh>
 
+      </StaticBatch>
+      <StaticBatch>
       {/* Entrance Sign & Terracotta Marigold Pots */}
       {[doorX - 1.7, doorX + 1.7].map((px, i) => (
         <group key={`pot-${i}`} position={[px, 0, doorZ + 0.65]}>
@@ -258,7 +265,7 @@ export function InteractiveHome({
             <meshStandardMaterial color="#b45338" roughness={0.9} />
           </mesh>
           <mesh position={[0, 0.65, 0]} castShadow>
-            <dodecahedronGeometry args={[0.32, 0]} />
+            <icosahedronGeometry args={[0.24, 2]} />
             <meshStandardMaterial color="#3f6212" roughness={0.9} />
           </mesh>
           <mesh position={[0.08, 0.78, 0.1]}>
@@ -267,6 +274,7 @@ export function InteractiveHome({
           </mesh>
         </group>
       ))}
+      </StaticBatch>
     </group>
   );
 }
