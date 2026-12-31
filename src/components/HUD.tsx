@@ -254,10 +254,22 @@ export function HUD({
 
           {/* Squad Scoreboard + Kill Feed */}
           <div className="arena-score">
-            <span className="sc-a">ALPHA {arenaState.alphaScore}</span>
-            <span className="sc-vs">KILLS {arenaState.kills}</span>
-            <span className="sc-b">BRAVO {arenaState.bravoScore}</span>
+            <span className="sc-a">ALPHA {arenaState.alphaScore}/{arenaState.targetScore}</span>
+            <span className="sc-vs">{Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.pingMs} ms</span>
+            <span className="sc-b">BRAVO {arenaState.bravoScore}/{arenaState.targetScore}</span>
           </div>
+          {arenaState.lastPopup && nowSec - arenaState.lastPopup.ts < 0.7 && (
+            <div className={`dmg-popup ${arenaState.lastPopup.zone}`}>{arenaState.lastPopup.label}</div>
+          )}
+          {arenaState.dropsNearPrompt && (
+            <div className="loot-prompt">{arenaState.dropsNearPrompt}</div>
+          )}
+          {arenaState.respawnLeftSec > 0 && (
+            <div className="respawn-overlay">
+              <h2>ELIMINATED</h2>
+              <p>Respawning in <b>{Math.ceil(arenaState.respawnLeftSec)}</b>s...</p>
+            </div>
+          )}
           {arenaState.killFeed.length > 0 && (
             <div className="kill-feed">
               {arenaState.killFeed.map((kf) => (
@@ -293,7 +305,7 @@ export function HUD({
       <section className="rider" aria-label="Rider status">
         <div className="rider-level"><small>Level</small><b>{state.level}</b></div>
         <div className="rider-bars">
-          <div className="bar-row"><span>Health</span><b>{state.hp}</b></div>
+          <div className="bar-row"><span>Health</span><b>{state.hp}%</b></div>
           <div className="bar"><i className={state.hp < 35 ? 'low' : 'hp'} style={{ width: `${state.hp}%` }} /></div>
           <div className="bar-row"><span>XP</span><b>{state.xp % 200} / 200</b></div>
           <div className="bar thin"><i className="xp" style={{ width: `${(state.xp % 200) / 2}%` }} /></div>

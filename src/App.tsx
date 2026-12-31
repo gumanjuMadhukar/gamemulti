@@ -11,7 +11,7 @@ import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { ArenaShooter } from './scene/ArenaShooter';
 import { HelicopterMode } from './scene/HelicopterMode';
-import { TeamId } from './utils/arenaState';
+import { arenaState, TeamId } from './utils/arenaState';
 import { OSMWorld } from './scene/OSMWorld';
 import { tryCityInteract } from './scene/CityServices';
 import { isTyping, PlayerBike } from './scene/PlayerBike';
@@ -655,11 +655,20 @@ export default function App() {
               });
             }}
             onRemoteHit={(_targetId, kind) => mpRef.current?.sendAction(kind)}
+            onPickup={(label) => {
+              setHud((p) => ({ ...p, hp: Math.min(100, p.hp + 25), toast: label }));
+            }}
             onPlayerHit={(dmg, attacker) => {
               setHud((p) => {
+                if (arenaState.respawnLeftSec > 0) return p;
                 const nextHp = p.hp - dmg;
                 if (nextHp <= 0) {
-                  return { ...p, hp: 100, toast: `Downed by ${attacker}! Respawned HP 100` };
+                  arenaState.deaths += 1;
+                  arenaState.streak = 0;
+                  arenaState.respawnLeftSec = 3.0;
+                  if (arenaTeam === 'alpha') arenaState.bravoScore += 1;
+                  if (arenaTeam === 'bravo') arenaState.alphaScore += 1;
+                  return { ...p, hp: 100, toast: `Eliminated by ${attacker}! Respawning in 3s...` };
                 }
                 return { ...p, hp: nextHp };
               });

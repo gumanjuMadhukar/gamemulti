@@ -747,6 +747,49 @@ kbd {
   pointer-events: none;
   z-index: 24;
 }
+.dmg-popup {
+  position: fixed;
+  top: 42%;
+  left: 54%;
+  transform: translate(-50%, -50%);
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #fde047;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  z-index: 28;
+}
+.dmg-popup.head { color: #ff3b3b; font-size: 24px; }
+.dmg-popup.chest { color: #fb923c; }
+.loot-prompt {
+  position: fixed;
+  bottom: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(234, 179, 8, 0.9);
+  color: #111827;
+  font-size: 12px;
+  font-weight: 800;
+  pointer-events: none;
+  z-index: 26;
+}
+.respawn-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(127, 29, 29, 0.42);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+.respawn-overlay h2 { font-size: 46px; font-weight: 900; letter-spacing: 0.14em; color: #fff; text-shadow: 0 4px 18px #000; }
+.respawn-overlay p { font-size: 18px; color: #fde047; margin-top: 6px; }
 
 /* Phone held sideways: keep the road clear */
 @media (max-height: 480px) {
