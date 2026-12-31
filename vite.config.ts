@@ -7,11 +7,12 @@ export default defineConfig({
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom'],
-          three: ['three'],
-          r3f: ['@react-three/fiber', '@react-three/drei', '@react-three/postprocessing'],
-          rapier: ['@react-three/rapier']
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          // Isolate pure non-React engines so React/R3F/Rapier never form circular chunks
+          if (id.includes('@dimforge/rapier3d')) return 'rapier-wasm';
+          if (id.includes('/three/') || id.includes('\\three\\')) return 'three';
+          return undefined;
         }
       }
     }

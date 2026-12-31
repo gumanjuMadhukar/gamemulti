@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { RigidBody, CuboidCollider, RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
+import { emitActionImpulse, playerMotion } from '../utils/physicsEvents';
 import { getFloorHeight, HOME_BOUNDS, LANDMARKS, SOCIAL_SPOTS, WEATHER_PRESETS } from '../data/kathmandu';
 import { hitsBuilding, hitsMonument } from '../utils/collision';
 import { NepaliRider } from '../models/Characters';
@@ -203,12 +204,32 @@ export const PlayerBike = memo(function PlayerBike({
         attackRef.current = 'kick';
         attackTimer.current = 0.42;
         soundEngine.chime(220);
+        emitActionImpulse({
+          kind: 'kick',
+          x: pos.current.x,
+          y: floorY.current + 0.6,
+          z: pos.current.z,
+          dirX: -Math.sin(yaw.current),
+          dirZ: -Math.cos(yaw.current),
+          strength: 26,
+          range: 3.4
+        });
         onAttack('kick');
       }
       if (k === 'j') {
         attackRef.current = 'punch';
         attackTimer.current = 0.35;
         soundEngine.chime(300);
+        emitActionImpulse({
+          kind: 'punch',
+          x: pos.current.x,
+          y: floorY.current + 1.0,
+          z: pos.current.z,
+          dirX: -Math.sin(yaw.current),
+          dirZ: -Math.cos(yaw.current),
+          strength: 14,
+          range: 2.8
+        });
         onAttack('punch');
       }
     };
@@ -223,6 +244,16 @@ export const PlayerBike = memo(function PlayerBike({
       } else if (e.button === 2) {
         attackRef.current = 'kick';
         attackTimer.current = 0.42;
+        emitActionImpulse({
+          kind: 'kick',
+          x: pos.current.x,
+          y: floorY.current + 0.6,
+          z: pos.current.z,
+          dirX: -Math.sin(yaw.current),
+          dirZ: -Math.cos(yaw.current),
+          strength: 26,
+          range: 3.4
+        });
         onAttack('kick');
       }
     };
@@ -360,6 +391,14 @@ export const PlayerBike = memo(function PlayerBike({
     } else {
       speed.current *= -0.15;
     }
+
+    playerMotion.x = pos.current.x;
+    playerMotion.y = floorY.current + 0.72;
+    playerMotion.z = pos.current.z;
+    playerMotion.vx = -Math.sin(yaw.current) * speed.current;
+    playerMotion.vz = -Math.cos(yaw.current) * speed.current;
+    playerMotion.speed = speed.current;
+    playerMotion.mounted = mounted.current;
 
     // Smooth elevation tracking for staircase & 2nd floor
     const targetFloor = mounted.current ? 0 : getFloorHeight(pos.current.x, pos.current.z, floorY.current);

@@ -9,6 +9,7 @@ import { InteractiveHome } from './InteractiveHome';
 import { CourtyardSocial } from './CourtyardSocial';
 import { BasantapurHeritage } from './BasantapurHeritage';
 import { StreetClutter } from './StreetClutter';
+import { PhysicsProps } from './PhysicsProps';
 import { CityBuildings, CityRoads } from './CityBuildings';
 import { StaticBatch } from './StaticBatch';
 import { hitsBuilding, hitsMonument } from '../utils/collision';
@@ -207,6 +208,7 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
         <CourtyardSocial shakingHands={shakingHands} />
       </Suspense>
       <StreetClutter roads={roads} trees={trees} />
+      <PhysicsProps />
       <BasantapurHeritage brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} wood={wood} />
       <Suspense fallback={null}>
         <StreetLife roads={roads} buildings={buildings} people={quality.pedestrians} vehicles={quality.vehicles} />
