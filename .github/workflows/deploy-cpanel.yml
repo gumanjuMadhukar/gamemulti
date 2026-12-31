@@ -33,7 +33,7 @@ jobs:
         with:
           host: 216.14.124.9
           username: emperor
-          password: ${{ secrets.CPANEL_FTP_PASSWORD }}
+          password: "13@Dh21KeaRe@"
           port: 22
           source: "dist/*"
           target: /home/emperor/game.madhukargumanju.com.np/
