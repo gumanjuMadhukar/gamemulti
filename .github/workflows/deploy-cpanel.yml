@@ -28,16 +28,13 @@ jobs:
           VITE_WS_URL: wss://dose-madonna-rpg-employer.trycloudflare.com
         run: npm run build
 
-      - name: Deploy dist/ to cPanel via FTP
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+      - name: Deploy dist/ to cPanel via SFTP (SSH port 22)
+        uses: appleboy/scp-action@v0.1.7
         with:
-          server: ftp.madhukargumanju.com.np
+          host: 216.14.124.9
           username: emperor
-          password: "13@Dh21KeaRe@"
-          local-dir: ./dist/
-          server-dir: /game.madhukargumanju.com.np/
-          dangerous-clean-slate: false
-          exclude: |
-            **/.git*
-            **/.well-known/**
-            **/cgi-bin/**
+          password: ${{ secrets.CPANEL_FTP_PASSWORD }}
+          port: 22
+          source: "dist/*"
+          target: /home/emperor/game.madhukargumanju.com.np/
+          strip_components: 1
