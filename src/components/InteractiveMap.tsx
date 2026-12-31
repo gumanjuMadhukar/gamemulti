@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CITY_LIST, CityId, NEPAL_CITIES } from '../data/cities';
 import { LANDMARKS } from '../data/kathmandu';
 import { BUS_STOP_SPOT, HOSPITAL_SPOT, KIRANA_SPOT } from '../scene/CityServices';
+import { JUDDHA_SALIK_SPOT, NEW_ROAD_GATE_SPOT } from '../scene/NewRoadGate';
 import { RoadSeg } from '../types';
 import { ride } from '../utils/rideState';
 
@@ -249,8 +250,13 @@ export function InteractiveMap({
     drawBadge(HOSPITAL_SPOT.x, HOSPITAL_SPOT.z, 'H', '#dc2626', '#fff');
     drawBadge(KIRANA_SPOT.x, KIRANA_SPOT.z, 'S', '#16a34a', '#fff');
     drawBadge(BUS_STOP_SPOT.x, BUS_STOP_SPOT.z, 'B', '#0ea5e9', '#fff');
+    if (cityId === 'kathmandu') {
+      drawBadge(JUDDHA_SALIK_SPOT.x, JUDDHA_SALIK_SPOT.z, 'J', '#a16207', '#fff');
+      drawBadge(NEW_ROAD_GATE_SPOT.x, NEW_ROAD_GATE_SPOT.z, 'G', '#14532d', '#fff');
+    }
 
-    // Landmarks
+    // Landmarks with simple screen-space decluttering so labels stay crisp
+    const placed: { x: number; y: number }[] = [];
     for (const lm of LANDMARKS) {
       const active = lm.id === targetId;
       c.beginPath();
@@ -260,6 +266,9 @@ export function InteractiveMap({
       c.lineWidth = 2;
       c.fill();
       c.stroke();
+      const tooClose = !active && placed.some((p) => Math.abs(p.x - lm.x) < 42 / zoom && Math.abs(p.y - lm.z) < 18 / zoom);
+      if (tooClose) continue;
+      placed.push({ x: lm.x, y: lm.z });
       c.font = `${active ? '700' : '600'} 11px sans-serif`;
       c.fillStyle = '#0b0f14';
       c.textAlign = 'left';
