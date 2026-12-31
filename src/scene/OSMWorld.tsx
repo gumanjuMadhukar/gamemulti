@@ -11,6 +11,7 @@ import { CourtyardSocial } from './CourtyardSocial';
 import { BasantapurHeritage } from './BasantapurHeritage';
 import { StreetClutter } from './StreetClutter';
 import { PhysicsProps } from './PhysicsProps';
+import { CityServices } from './CityServices';
 import { PetrolPump } from './PetrolPump';
 import { CityBuildings, CityRoads } from './CityBuildings';
 import { StaticBatch } from './StaticBatch';
@@ -206,6 +207,7 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
       <StreetClutter roads={roads} trees={trees} />
       {pump && <PetrolPump {...pump} price={FUEL_PRICE} night={night} />}
       <PhysicsProps />
+      <CityServices />
       <BasantapurHeritage brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} wood={wood} />
       <Suspense fallback={null}>
         <StreetLife roads={roads} buildings={buildings} people={quality.pedestrians} vehicles={quality.vehicles} night={night} />

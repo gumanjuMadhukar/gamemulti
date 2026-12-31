@@ -10,6 +10,7 @@ import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, Remote
 import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { OSMWorld } from './scene/OSMWorld';
+import { tryCityInteract } from './scene/CityServices';
 import { isTyping, PlayerBike } from './scene/PlayerBike';
 import { RemotePlayers } from './scene/RemotePlayers';
 import { RideEffects } from './scene/RideEffects';
@@ -518,6 +519,47 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [joined]);
+
+  useEffect(() => {
+    const onCity = (e: Event) => {
+      const { key, x, z } = (e as CustomEvent<{ key: 'f' | 'g'; x: number; z: number }>).detail;
+      tryCityInteract(
+        key,
+        x,
+        z,
+        hud.npr,
+        (cost, hpGain, label) => {
+          soundEngine.chime(660);
+          setHud((p) => ({
+            ...p,
+            npr: Math.max(0, p.npr - cost),
+            hp: hpGain > 0 ? Math.min(100, p.hp + hpGain) : p.hp,
+            toast: label
+          }));
+        },
+        (fare, xp, msg) => {
+          setHud((p) => {
+            const nextXp = p.xp + xp;
+            return {
+              ...p,
+              npr: p.npr + fare,
+              xp: nextXp,
+              level: Math.floor(nextXp / 200) + 1,
+              missionsCompleted: p.missionsCompleted + 1,
+              toast: msg
+            };
+          });
+        },
+        (tx, tz) => {
+          window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: tx, z: tz } }));
+        },
+        (id) => setHud((p) => ({ ...p, targetId: id })),
+        showToast
+      );
+    };
+    window.addEventListener('yatra:city-interact', onCity);
+    return () => window.removeEventListener('yatra:city-interact', onCity);
+  }, [hud.npr, showToast]);
 
   useEffect(() => () => { mpRef.current?.disconnect(); }, []);
 

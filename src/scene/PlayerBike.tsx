@@ -12,6 +12,7 @@ import { surfaceAt } from '../utils/streets';
 import { NepaliRider } from '../models/Characters';
 import { BulletMotorcycle } from '../models/Vehicles';
 import { BikeLights } from './RideEffects';
+import { getCityServicePrompt } from './CityServices';
 import { BuildingFootprint, CameraMode, HomeState, LandmarkPin, WeatherMode } from '../types';
 
 interface Telemetry {
@@ -70,6 +71,8 @@ function getNearestInteract(px: number, py: number, pz: number, homeState: HomeS
   if (py < 1.5 && dist(SOCIAL_SPOTS.hostInside.x, 0, SOCIAL_SPOTS.hostInside.z) < 3.0) {
     return { id: 'greetHost', prompt: '[F] Namaste / Greet Aama' };
   }
+  const cityPrompt = getCityServicePrompt(px, pz);
+  if (cityPrompt) return { id: 'cityService', prompt: cityPrompt };
   return { id: '', prompt: '' };
 }
 
@@ -305,12 +308,16 @@ export const PlayerBike = memo(function PlayerBike({
         } else if (hit.id === 'greetHost') {
           waveRef.current = 1.6;
           onShakeHands(SOCIAL_SPOTS.hostInside.name);
+        } else if (hit.id === 'cityService') {
+          window.dispatchEvent(new CustomEvent('yatra:city-interact', { detail: { key: 'f', x: pos.current.x, z: pos.current.z } }));
         }
       }
       if (k === 'g') {
         const hit = getNearestInteract(pos.current.x, floorY.current, pos.current.z, homeRef.current);
         if (hit.id === 'buyChiya') {
           onBuy('momo');
+        } else if (hit.id === 'cityService') {
+          window.dispatchEvent(new CustomEvent('yatra:city-interact', { detail: { key: 'g', x: pos.current.x, z: pos.current.z } }));
         }
       }
       if (k === 'k') {
@@ -384,6 +391,16 @@ export const PlayerBike = memo(function PlayerBike({
     const onContext = (e: MouseEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'CANVAS') e.preventDefault();
     };
+    const onTeleport = (e: Event) => {
+      const { x, z } = (e as CustomEvent<{ x: number; z: number }>).detail;
+      pos.current.set(x, 0.72, z);
+      parked.x = x;
+      parked.z = z;
+      speed.current = 0;
+      ride.bike.v = 0;
+      floorY.current = 0;
+    };
+    window.addEventListener('yatra:teleport', onTeleport);
     window.addEventListener('keydown', down, { passive: false });
     window.addEventListener('keyup', up);
     window.addEventListener('blur', releaseAll);
@@ -392,6 +409,7 @@ export const PlayerBike = memo(function PlayerBike({
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('contextmenu', onContext);
     return () => {
+      window.removeEventListener('yatra:teleport', onTeleport);
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', releaseAll);
@@ -665,16 +683,23 @@ export const PlayerBike = memo(function PlayerBike({
       camLookAt.current.lerp(look, 1 - Math.exp(-16 * dt));
       camera.lookAt(camLookAt.current);
     } else {
-      const dist = cameraMode === 'close' ? 3.3 : 5.2;
-      const height = cameraMode === 'close' ? 1.0 : 1.45;
+      const dist = wasInside ? 2.0 : cameraMode === 'close' ? 3.3 : 5.2;
+      const height = wasInside ? 0.68 : cameraMode === 'close' ? 1.0 : 1.45;
       const viewYaw = yaw.current + camOrbitYaw.current;
       const desired = new THREE.Vector3(
         px + Math.sin(viewYaw) * dist,
         py + height,
         pz + Math.cos(viewYaw) * dist
       );
+      if (wasInside) {
+        // Keep indoor camera strictly inside the Newari Home walls & below the ceiling
+        desired.x = THREE.MathUtils.clamp(desired.x, HOME_BOUNDS.minX + 0.55, HOME_BOUNDS.maxX - 0.55);
+        desired.z = THREE.MathUtils.clamp(desired.z, HOME_BOUNDS.minZ + 0.55, HOME_BOUNDS.maxZ - 0.55);
+        const ceilY = floorY.current > 2.0 ? HOME_BOUNDS.floorH + 2.6 : HOME_BOUNDS.floorH - 0.45;
+        desired.y = Math.min(desired.y, ceilY);
+      }
       camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
-      camLookAt.current.lerp(new THREE.Vector3(px, py + 0.62, pz), 1 - Math.exp(-12 * dt));
+      camLookAt.current.lerp(new THREE.Vector3(px, py + (wasInside ? 0.48 : 0.62), pz), 1 - Math.exp(-12 * dt));
       camera.lookAt(camLookAt.current);
     }
 

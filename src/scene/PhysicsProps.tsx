@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, CylinderCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
+import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
 import {
   onActionImpulse,
@@ -8,6 +9,7 @@ import {
   PhysicsKind,
   playerMotion
 } from '../utils/physicsEvents';
+import { ride } from '../utils/rideState';
 
 interface PropSpec {
   id: string;
@@ -121,6 +123,52 @@ function PropVisual({ kind, color }: { kind: PhysicsKind; color: string }) {
   );
 }
 
+interface HitRing {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  born: number;
+  color: string;
+}
+
+const hitRings: HitRing[] = [];
+let hitSeq = 0;
+
+function ImpactRings() {
+  const [, setTick] = useState(0);
+  const refs = useRef<(THREE.Mesh | null)[]>([]);
+
+  useFrame(() => {
+    const now = performance.now() / 1000;
+    let changed = false;
+    while (hitRings.length && now - hitRings[0].born > 0.42) {
+      hitRings.shift();
+      changed = true;
+    }
+    if (changed) setTick((v) => v + 1);
+    hitRings.forEach((r, i) => {
+      const m = refs.current[i];
+      if (!m) return;
+      const t = Math.min(1, (now - r.born) / 0.42);
+      m.position.set(r.x, r.y, r.z);
+      m.scale.setScalar(0.35 + t * 2.1);
+      (m.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.78;
+    });
+  });
+
+  return (
+    <group>
+      {hitRings.map((r, i) => (
+        <mesh key={r.id} ref={(el) => { refs.current[i] = el; }} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.35, 0.56, 20]} />
+          <meshBasicMaterial color={r.color} transparent opacity={0.78} side={THREE.DoubleSide} depthWrite={false} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
 function DynamicProp({ spec }: { spec: PropSpec }) {
   const bodyRef = useRef<RapierRigidBody>(null);
   const lastBump = useRef(0);
@@ -166,8 +214,17 @@ function DynamicProp({ spec }: { spec: PropSpec }) {
         true
       );
 
-      // Material-pitched impact audio (lighter objects sound higher)
+      // Material-pitched impact audio (lighter objects sound higher) + shockwave & camera punch
       soundEngine.chime(mat.hitPitch);
+      ride.shake = Math.min(1, ride.shake + (ev.kind === 'kick' ? 0.42 : 0.24));
+      hitRings.push({
+        id: ++hitSeq,
+        x: t.x,
+        y: Math.max(0.08, t.y),
+        z: t.z,
+        born: performance.now() / 1000,
+        color: ev.kind === 'kick' ? '#fb923c' : '#fde047'
+      });
     });
   }, [mat]);
 
@@ -236,6 +293,7 @@ export function PhysicsProps() {
       {COURT_PROPS.map((spec) => (
         <DynamicProp key={spec.id} spec={spec} />
       ))}
+      <ImpactRings />
     </group>
   );
 }
