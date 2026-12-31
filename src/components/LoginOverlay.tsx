@@ -28,8 +28,12 @@ export function LoginOverlay({
   const [rooms, setRooms] = useState<RoomListItem[]>([]);
 
   useEffect(() => {
+    const customWs = (import.meta as unknown as { env?: { VITE_WS_URL?: string } }).env?.VITE_WS_URL;
+    const apiBase = customWs
+      ? customWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '')
+      : '';
     const load = () => {
-      fetch('/api/rooms')
+      fetch(`${apiBase}/api/rooms`)
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d?.rooms) setRooms(d.rooms);

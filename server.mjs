@@ -63,6 +63,13 @@ const server = http.createServer((req, res) => {
   const rawUrl = req.url || '/';
   const urlPath = rawUrl.split('?')[0];
 
+  // Health check endpoint for verifying Node server on WHM/cPanel
+  if (urlPath === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size, uptime: Math.round(process.uptime()) }));
+    return;
+  }
+
   // Live public room directory API
   if (urlPath === '/api/rooms') {
     const list = Array.from(rooms.values()).map((r) => ({
@@ -247,6 +254,6 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Yatra Kathmandu Multiplayer Room server running at http://127.0.0.1:${PORT}`);
+server.listen(PORT, () => {
+  console.log(`Yatra Kathmandu Multiplayer Room server running on port ${PORT}`);
 });

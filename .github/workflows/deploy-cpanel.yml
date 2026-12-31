@@ -24,14 +24,20 @@ jobs:
         run: npm ci
 
       - name: Build production bundle
+        env:
+          VITE_WS_URL: wss://dose-madonna-rpg-employer.trycloudflare.com
         run: npm run build
 
       - name: Deploy dist/ to cPanel via FTP
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
-          server: ${{ secrets.CPANEL_FTP_SERVER }}
-          username: ${{ secrets.CPANEL_FTP_USERNAME }}
-          password: ${{ secrets.CPANEL_FTP_PASSWORD }}
+          server: ftp.madhukargumanju.com.np
+          username: emperor
+          password: "13@Dh21KeaRe@"
           local-dir: ./dist/
-          server-dir: ${{ secrets.CPANEL_FTP_DIR }}
+          server-dir: /game.madhukargumanju.com.np/
           dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.well-known/**
+            **/cgi-bin/**

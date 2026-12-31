@@ -124,7 +124,23 @@ export default function App() {
         ]);
       },
       (connected) => setMpOnline(connected),
-      (errorMsg) => setLobbyError(errorMsg),
+      (errorMsg) => {
+        setLobbyError(errorMsg);
+        if (/Solo Mode/i.test(errorMsg)) {
+          setJoined(true);
+          setRoomInfo({
+            code: opts.code || 'SOLO',
+            name: opts.roomName || 'Kathmandu Solo',
+            mode: opts.mode || 'Free Ride',
+            maxPlayers: 1,
+            hostId: 'local',
+            count: 1,
+            players: [{ id: 'local', name: opts.name, color: opts.color, x: 0, y: 0.72, z: 8, yaw: 0, speed: 0, mounted: true }]
+          });
+          setMyId('local');
+          showToast('Solo Mode active (no Node WebSocket server on host)');
+        }
+      },
       (reason) => {
         setJoined(false);
         setRoomOpen(false);

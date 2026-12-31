@@ -43,6 +43,19 @@ export interface ChatMessage {
 
 export const VOICE_RANGE = 45;
 
+let sharedChimeCtx: AudioContext | null = null;
+let audioUnlocked = false;
+if (typeof window !== 'undefined') {
+  const unlock = () => {
+    audioUnlocked = true;
+    if (sharedChimeCtx && sharedChimeCtx.state === 'suspended') {
+      sharedChimeCtx.resume().catch(() => {});
+    }
+  };
+  window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+  window.addEventListener('keydown', unlock, { once: true, passive: true });
+}
+
 export function playProximityChime(
   senderX: number,
   senderZ: number,
@@ -51,7 +64,7 @@ export function playProximityChime(
   listenerYaw: number,
   soundEnabled: boolean
 ) {
-  if (!soundEnabled) return;
+  if (!soundEnabled || !audioUnlocked) return;
   const dist = Math.hypot(senderX - listenerX, senderZ - listenerZ);
   if (dist > VOICE_RANGE) return;
   const gainLevel = dist <= 10 ? 1.0 : Math.max(0.05, 1 - (dist - 10) / (VOICE_RANGE - 10));
@@ -65,7 +78,9 @@ export function playProximityChime(
   try {
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
-    const ctx = new AC();
+    if (!sharedChimeCtx) sharedChimeCtx = new AC();
+    const ctx = sharedChimeCtx;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     const panner = ctx.createStereoPanner();
@@ -81,7 +96,6 @@ export function playProximityChime(
     panner.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.3);
-    setTimeout(() => ctx.close().catch(() => {}), 450);
   } catch {
     // Ignore blocked autoplay
   }
@@ -113,17 +127,31 @@ export class MultiplayerClient {
   ) {}
 
   connectAndEnter(opts: JoinOptions) {
+    const customWs = (import.meta as unknown as { env?: { VITE_WS_URL?: string } }).env?.VITE_WS_URL;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/ws`;
+    const url = customWs ? `${customWs.replace(/\/$/, '')}/ws` : `${proto}//${window.location.host}/ws`;
+    let settled = false;
+    const fallbackTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        this.ws?.close();
+        this.onStatus(false);
+        this.onError('Multiplayer server offline — entering Kathmandu in Solo Mode.');
+      }
+    }, 2800);
+
     try {
       this.ws = new WebSocket(url);
     } catch {
+      clearTimeout(fallbackTimer);
       this.onStatus(false);
-      this.onError('Could not connect to multiplayer server.');
+      this.onError('Multiplayer server offline — entering Kathmandu in Solo Mode.');
       return;
     }
 
     this.ws.onopen = () => {
+      settled = true;
+      clearTimeout(fallbackTimer);
       this.onStatus(true);
       if (opts.action === 'create') {
         this.ws?.send(
@@ -203,7 +231,17 @@ export class MultiplayerClient {
       }
     };
 
+    this.ws.onerror = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(fallbackTimer);
+        this.onStatus(false);
+        this.onError('Multiplayer server offline — entering Kathmandu in Solo Mode.');
+      }
+    };
+
     this.ws.onclose = () => {
+      clearTimeout(fallbackTimer);
       this.onStatus(false);
     };
   }
