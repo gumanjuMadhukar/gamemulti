@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { RigidBody, CuboidCollider, RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
+import { arenaState } from '../utils/arenaState';
 import { emitActionImpulse, playerMotion } from '../utils/physicsEvents';
 import { FUEL_PRICE, getFloorHeight, HOME_BOUNDS, LANDMARKS, SOCIAL_SPOTS } from '../data/kathmandu';
 import { stepBike, TANK_LITRES } from '../utils/bikeSim';
@@ -386,6 +387,7 @@ export const PlayerBike = memo(function PlayerBike({
         dragging.current = true;
         lastMouseX.current = e.clientX;
       } else if (e.button === 2) {
+        if (arenaState.active) return; // Right-click is ADS zoom in Battle Arena
         attackRef.current = 'kick';
         attackTimer.current = 0.42;
         emitActionImpulse({
@@ -403,7 +405,9 @@ export const PlayerBike = memo(function PlayerBike({
     };
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement) {
-        yaw.current -= e.movementX * 0.0028;
+        const sens = 0.0026 * arenaState.sensitivity * (arenaState.ads ? 0.55 : 1);
+        yaw.current -= e.movementX * sens;
+        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch - e.movementY * sens, -0.55, 0.55);
         return;
       }
       if (!dragging.current) return;
@@ -701,8 +705,12 @@ export const PlayerBike = memo(function PlayerBike({
     }
 
     if (camera instanceof THREE.PerspectiveCamera) {
-      const targetFov = mounted.current ? 56 + Math.min(10, absMs * 0.42) : 54;
-      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * 4);
+      const targetFov = arenaState.active && arenaState.ads
+        ? 34
+        : mounted.current
+          ? 56 + Math.min(10, absMs * 0.42)
+          : 54;
+      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * (arenaState.ads ? 12 : 4));
       camera.updateProjectionMatrix();
     }
 
@@ -718,18 +726,22 @@ export const PlayerBike = memo(function PlayerBike({
       camera.lookAt(camLookAt.current);
     } else if (cameraMode === 'fpv') {
       const head = new THREE.Vector3(px, py + 0.92, pz);
-      const look = head.clone().add(new THREE.Vector3(-Math.sin(yaw.current) * 14, -0.25, -Math.cos(yaw.current) * 14));
+      const look = head.clone().add(new THREE.Vector3(
+        -Math.sin(yaw.current) * 14,
+        -0.1 + Math.sin(arenaState.aimPitch) * 14,
+        -Math.cos(yaw.current) * 14
+      ));
       camera.position.lerp(head, 1 - Math.exp(-16 * dt));
       camLookAt.current.lerp(look, 1 - Math.exp(-16 * dt));
       camera.lookAt(camLookAt.current);
     } else {
-      const dist = wasInside ? 2.0 : cameraMode === 'close' ? 3.3 : 5.2;
-      const height = wasInside ? 0.68 : cameraMode === 'close' ? 1.0 : 1.45;
+      const dist = wasInside ? 2.0 : arenaState.active && arenaState.ads ? 2.1 : cameraMode === 'close' ? 3.3 : 5.2;
+      const height = wasInside ? 0.68 : arenaState.active ? 1.15 : cameraMode === 'close' ? 1.0 : 1.45;
       const viewYaw = yaw.current + camOrbitYaw.current;
       const desired = new THREE.Vector3(
-        px + Math.sin(viewYaw) * dist,
+        px + Math.sin(viewYaw) * dist + (arenaState.active ? Math.cos(viewYaw) * 0.65 : 0),
         py + height,
-        pz + Math.cos(viewYaw) * dist
+        pz + Math.cos(viewYaw) * dist - (arenaState.active ? Math.sin(viewYaw) * 0.65 : 0)
       );
       if (wasInside) {
         // Keep indoor camera strictly inside the Newari Home walls & below the ceiling
@@ -739,7 +751,11 @@ export const PlayerBike = memo(function PlayerBike({
         desired.y = Math.min(desired.y, ceilY);
       }
       camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
-      camLookAt.current.lerp(new THREE.Vector3(px, py + (wasInside ? 0.48 : 0.62), pz), 1 - Math.exp(-12 * dt));
+      const pitchOffset = arenaState.active ? Math.sin(arenaState.aimPitch) * 10 : 0;
+      const targetLook = arenaState.active
+        ? new THREE.Vector3(px - Math.sin(viewYaw) * 12, py + 0.85 + pitchOffset, pz - Math.cos(viewYaw) * 12)
+        : new THREE.Vector3(px, py + (wasInside ? 0.48 : 0.62), pz);
+      camLookAt.current.lerp(targetLook, 1 - Math.exp(-12 * dt));
       camera.lookAt(camLookAt.current);
     }
 

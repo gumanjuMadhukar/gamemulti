@@ -11,6 +11,7 @@ import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { ArenaShooter } from './scene/ArenaShooter';
 import { HelicopterMode } from './scene/HelicopterMode';
+import { TeamId } from './utils/arenaState';
 import { OSMWorld } from './scene/OSMWorld';
 import { tryCityInteract } from './scene/CityServices';
 import { isTyping, PlayerBike } from './scene/PlayerBike';
@@ -70,6 +71,7 @@ export default function App() {
   });
   const [respawnKey, setRespawnKey] = useState(0);
   const [riderColor, setRiderColor] = useState('#7f1d1d');
+  const [arenaTeam, setArenaTeam] = useState<TeamId>('alpha');
   const focusRef = useRef({ x: 0, z: 8 });
   const [joined, setJoined] = useState(false);
   const [mpOnline, setMpOnline] = useState(false);
@@ -272,6 +274,15 @@ export default function App() {
     (opts: JoinOptions) => {
       setLobbyError('');
       setRiderColor(opts.color);
+      if (opts.team) setArenaTeam(opts.team);
+      if (opts.city && opts.city in NEPAL_CITIES) {
+        const nextCity = opts.city as CityId;
+        setHud((p) => ({ ...p, cityId: nextCity, areaName: NEPAL_CITIES[nextCity].subtitle }));
+      }
+      const allowedModes: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena', 'Helicopter'];
+      if (opts.mode && allowedModes.includes(opts.mode as GameMode)) {
+        setHud((p) => ({ ...p, gameMode: opts.mode as GameMode, raceTimer: 0, checkpointIdx: 0 }));
+      }
       mpRef.current?.disconnect();
       const client = new MultiplayerClient(
         (map) => setRemotePlayers(map),
@@ -628,6 +639,7 @@ export default function App() {
         />
         {hud.gameMode === 'Battle Arena' && (
           <ArenaShooter
+            team={arenaTeam}
             onKill={(nprReward, xpReward, weapon) => {
               setHud((p) => {
                 const nextXp = p.xp + xpReward;
@@ -639,6 +651,15 @@ export default function App() {
                   wins: p.wins + 1,
                   toast: `Eliminated with ${weapon}! +NPR ${nprReward} · +${xpReward} XP`
                 };
+              });
+            }}
+            onPlayerHit={(dmg, attacker) => {
+              setHud((p) => {
+                const nextHp = p.hp - dmg;
+                if (nextHp <= 0) {
+                  return { ...p, hp: 100, toast: `Downed by ${attacker}! Respawned HP 100` };
+                }
+                return { ...p, hp: nextHp };
               });
             }}
           />
@@ -660,7 +681,7 @@ export default function App() {
       </Canvas>
 
       {!joined ? (
-        <LoginOverlay initialError={lobbyError} onJoin={handleJoin} />
+        <LoginOverlay initialError={lobbyError} initialCity={hud.cityId} onJoin={handleJoin} />
       ) : (
         <>
           <HUD

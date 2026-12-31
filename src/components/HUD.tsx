@@ -9,6 +9,7 @@ import { QUALITY, QualityLevel } from '../utils/quality';
 import { Icon } from './Icon';
 import { TouchControls } from './TouchControls';
 import { InteractiveMap } from './InteractiveMap';
+import { ARENA_WEAPONS, arenaState } from '../utils/arenaState';
 
 const MODES: { id: GameMode; about: string }[] = [
   { id: 'Free Ride', about: 'Explore the city at your own pace' },
@@ -215,6 +216,16 @@ export function HUD({
 }) {
   const [chat, setChat] = useState('');
   const [mapOpen, setMapOpen] = useState(false);
+  const [, arenaTick] = useState(0);
+  useEffect(() => {
+    if (state.gameMode !== 'Battle Arena') return;
+    const id = setInterval(() => arenaTick((n) => n + 1), 80);
+    return () => clearInterval(id);
+  }, [state.gameMode]);
+  const nowSec = performance.now() / 1000;
+  const hitFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.hitAt < 0.16;
+  const killFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.killAt < 0.28;
+  const spreadPx = state.gameMode === 'Battle Arena' ? (arenaState.ads ? 4 : 10 + arenaState.spreadBloom * 220) : 10;
   const target = LANDMARKS.find((l) => l.id === state.targetId) || LANDMARKS[1];
   const city = CITY_LIST.find((c) => c.id === state.cityId)!;
   const tool = (icon: Parameters<typeof Icon>[0]['name'], label: string, key: string, run: () => void, on = false) => (
@@ -229,9 +240,38 @@ export function HUD({
   return (
     <div className="hud">
       {state.gameMode === 'Battle Arena' && (
-        <div className="crosshair" aria-hidden="true">
-          <i /><i /><i /><i />
-        </div>
+        <>
+          {/* Dynamic PUBG-style crosshair with hit-marker flash */}
+          <div className={`crosshair ${arenaState.ads ? 'ads' : ''} ${hitFlash ? 'hit' : ''}`} style={{ ['--gap' as string]: `${spreadPx}px` }} aria-hidden="true">
+            <i /><i /><i /><i />
+            {(hitFlash || killFlash) && <span className={`hitmark ${killFlash ? 'kill' : ''}`}>✕</span>}
+          </div>
+
+          {/* Squad Scoreboard + Kill Feed */}
+          <div className="arena-score">
+            <span className="sc-a">ALPHA {arenaState.alphaScore}</span>
+            <span className="sc-vs">KILLS {arenaState.kills}</span>
+            <span className="sc-b">BRAVO {arenaState.bravoScore}</span>
+          </div>
+          {arenaState.killFeed.length > 0 && (
+            <div className="kill-feed">
+              {arenaState.killFeed.map((kf) => (
+                <div key={kf.id} className={`kf-line ${kf.team}`}>{kf.text}</div>
+              ))}
+            </div>
+          )}
+
+          {/* Bottom Weapon Slots Bar */}
+          <div className="weapon-bar">
+            {ARENA_WEAPONS.map((w, i) => (
+              <div key={w.id} className={`w-slot ${arenaState.weaponIdx === i ? 'active' : ''}`}>
+                <kbd>{w.key}</kbd>
+                <span>{w.label}</span>
+                <b>{arenaState.reloading && arenaState.weaponIdx === i ? 'RELOAD...' : `${arenaState.ammo[i]}/${w.magSize}`}</b>
+              </div>
+            ))}
+          </div>
+        </>
       )}
       {state.gameMode === 'Helicopter' && (
         <div className="toast" role="status">Helicopter: W/S Move · A/D Turn · Space Ascend · Shift Descend</div>

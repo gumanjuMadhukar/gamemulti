@@ -108,6 +108,8 @@ export interface JoinOptions {
   code?: string;
   roomName?: string;
   mode?: string;
+  city?: string;
+  team?: 'solo' | 'alpha' | 'bravo';
   maxPlayers?: number;
 }
 
