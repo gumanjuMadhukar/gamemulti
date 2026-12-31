@@ -8,6 +8,7 @@ import { ride } from '../utils/rideState';
 import { QUALITY, QualityLevel } from '../utils/quality';
 import { Icon } from './Icon';
 import { TouchControls } from './TouchControls';
+import { InteractiveMap } from './InteractiveMap';
 
 const MODES: { id: GameMode; about: string }[] = [
   { id: 'Free Ride', about: 'Explore the city at your own pace' },
@@ -212,6 +213,7 @@ export function HUD({
   onSelectTarget: (id: string) => void;
 }) {
   const [chat, setChat] = useState('');
+  const [mapOpen, setMapOpen] = useState(false);
   const target = LANDMARKS.find((l) => l.id === state.targetId) || LANDMARKS[1];
   const city = CITY_LIST.find((c) => c.id === state.cityId)!;
   const tool = (icon: Parameters<typeof Icon>[0]['name'], label: string, key: string, run: () => void, on = false) => (
@@ -323,13 +325,26 @@ export function HUD({
       )}
 
       <TouchControls />
-      <section className="place">
+      <section className="place" style={{ pointerEvents: 'auto', cursor: 'pointer' }} onClick={() => setMapOpen(true)} title="Click to open interactive map & Live GPS">
         <MiniMap roads={roads} x={state.playerX} z={state.playerZ} yaw={state.playerYaw} targetId={state.targetId} />
         <div className="place-name">
           <b>{state.areaName}</b>
-          <span>{city.name} · {state.gameMode}</span>
+          <span>{city.name} · Tap map for GPS</span>
         </div>
       </section>
+      {mapOpen && (
+        <InteractiveMap
+          roads={roads}
+          cityId={state.cityId}
+          playerX={state.playerX}
+          playerZ={state.playerZ}
+          playerYaw={state.playerYaw}
+          targetId={state.targetId}
+          onSelectTarget={onSelectTarget}
+          onSelectCity={onSelectCity}
+          onClose={() => setMapOpen(false)}
+        />
+      )}
 
       <section className="center-low">
         {state.nearTempleFast && (

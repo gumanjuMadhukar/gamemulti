@@ -474,6 +474,80 @@ kbd {
   .keys { display: none; }
 }
 
+/* Interactive Full Map & Live GPS Modal */
+.imap-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 11, 13, 0.72);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+.imap-card {
+  width: min(720px, calc(100vw - 24px));
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(16, 20, 23, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+.imap-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.imap-head h3 { font-size: 17px; font-weight: 600; color: #fff; }
+.imap-head small { font-size: 12px; color: #b7bfc4; }
+.imap-actions { display: flex; align-items: center; gap: 6px; }
+.imap-actions button {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.imap-actions .gps-btn.on {
+  background: #2563eb;
+  border-color: #60a5fa;
+  font-weight: 700;
+}
+.imap-canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: crosshair;
+  display: block;
+}
+.imap-foot {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.imap-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.imap-chips .chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-size: 11px;
+  cursor: pointer;
+}
+.imap-chips .chip.on {
+  background: rgba(59, 130, 246, 0.35);
+  border-color: #60a5fa;
+}
+.gps-status { font-size: 11px; color: #93c5fd; }
+
 /* Phone held sideways: keep the road clear */
 @media (max-height: 480px) {
   .rider { top: 62px; }
