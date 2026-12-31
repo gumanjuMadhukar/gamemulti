@@ -5,25 +5,52 @@ import { Physics } from '@react-three/rapier';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { soundEngine } from './audio/soundEngine';
+import { CityId, NEPAL_CITIES } from './data/cities';
 import { LANDMARKS } from './data/kathmandu';
 import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
 import { Atmosphere } from './scene/Atmosphere';
+import { MissionObjects } from './scene/MissionObjects';
 import { OSMWorld } from './scene/OSMWorld';
 import { PlayerBike } from './scene/PlayerBike';
 import { RemotePlayers } from './scene/RemotePlayers';
 import { HUD } from './components/HUD';
 import { LoginOverlay } from './components/LoginOverlay';
 import { RoomPanel } from './components/RoomPanel';
-import { BuildingFootprint, CameraMode, HomeState, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from './types';
+import { loadProgress, saveProgress } from './utils/storage';
+import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from './types';
 
 const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
 const CAM_ORDER: CameraMode[] = ['chase', 'close', 'fpv'];
 
+function makeCoins(): Collectible[] {
+  return Array.from({ length: 14 }, (_, i) => ({
+    id: `coin-${i}`,
+    x: Math.cos(i * 0.95) * (10 + (i % 4) * 14),
+    z: Math.sin(i * 0.95) * (10 + (i % 4) * 14),
+    kind: 'coin',
+    taken: false
+  }));
+}
+
+function makeCheckpoints(): Collectible[] {
+  return [
+    { id: 'cp-0', x: 0, z: -18, kind: 'checkpoint', taken: false },
+    { id: 'cp-1', x: 26, z: -26, kind: 'checkpoint', taken: false },
+    { id: 'cp-2', x: 42, z: 12, kind: 'checkpoint', taken: false },
+    { id: 'cp-3', x: -16, z: 32, kind: 'checkpoint', taken: false },
+    { id: 'cp-4', x: -34, z: -6, kind: 'checkpoint', taken: false },
+    { id: 'cp-5', x: 0, z: 8, kind: 'checkpoint', taken: false }
+  ];
+}
+
 export default function App() {
+  const initialSave = useRef(loadProgress()).current;
   const [roads, setRoads] = useState<RoadSeg[]>([]);
   const [buildings, setBuildings] = useState<BuildingFootprint[]>([]);
   const [pins, setPins] = useState<LandmarkPin[]>([]);
+  const [coins, setCoins] = useState<Collectible[]>(makeCoins);
+  const [checkpoints] = useState<Collectible[]>(makeCheckpoints);
   const [joined, setJoined] = useState(false);
   const [mpOnline, setMpOnline] = useState(false);
   const [roomInfo, setRoomInfo] = useState<RoomInfo | null>(null);
@@ -34,6 +61,9 @@ export default function App() {
   const [chatLog, setChatLog] = useState<ChatMessage[]>([]);
   const mpRef = useRef<MultiplayerClient | null>(null);
   const hudPosRef = useRef({ x: 0, z: 8, yaw: 0, soundOn: true });
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+
   const [homeState, setHomeState] = useState<HomeState>({
     doorOpen: false,
     winLeftOpen: false,
@@ -49,7 +79,9 @@ export default function App() {
     playerX: 0,
     playerZ: 8,
     playerYaw: 0,
-    areaName: 'Basantapur Durbar Square',
+    areaName: NEPAL_CITIES[initialSave.lastCity].subtitle,
+    cityId: initialSave.lastCity,
+    gameMode: 'Free Ride',
     osmRoads: 0,
     osmBuildings: 0,
     timeMode: 'golden',
@@ -63,11 +95,55 @@ export default function App() {
     targetDist: 15,
     targetBearingDeg: 0,
     prompt: '',
-    npr: 500,
-    chiyaCount: 0,
-    momoCount: 0,
-    shakingHands: false
+    npr: initialSave.npr,
+    xp: initialSave.xp,
+    level: initialSave.level,
+    hp: 100,
+    chiyaCount: initialSave.chiyaCount,
+    momoCount: initialSave.momoCount,
+    coinsCollected: initialSave.coinsCollected,
+    missionsCompleted: initialSave.missionsCompleted,
+    wins: initialSave.wins,
+    raceTimer: 0,
+    raceActive: false,
+    checkpointIdx: 0,
+    checkpointTotal: checkpoints.length,
+    shakingHands: false,
+    attacking: '',
+    micActive: false
   });
+
+  // Auto-save progress to localStorage whenever progression changes
+  useEffect(() => {
+    saveProgress({
+      npr: hud.npr,
+      xp: hud.xp,
+      level: hud.level,
+      chiyaCount: hud.chiyaCount,
+      momoCount: hud.momoCount,
+      coinsCollected: hud.coinsCollected,
+      missionsCompleted: hud.missionsCompleted,
+      wins: hud.wins,
+      lastCity: hud.cityId,
+      bestRaceSec: null
+    });
+  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId]);
+
+  // Race timer tick
+  useEffect(() => {
+    if (hud.gameMode !== 'Checkpoint Race' || !joined) return;
+    const id = setInterval(() => {
+      setHud((p) => ({ ...p, raceTimer: p.raceTimer + 0.1 }));
+    }, 100);
+    return () => clearInterval(id);
+  }, [hud.gameMode, joined]);
+
+  const showToast = useCallback((msg: string) => {
+    setHud((prev) => ({ ...prev, toast: msg }));
+    setTimeout(() => {
+      setHud((prev) => (prev.toast === msg ? { ...prev, toast: '' } : prev));
+    }, 2600);
+  }, []);
 
   const handleOsmLoaded = useCallback((r: RoadSeg[], b: BuildingFootprint[]) => {
     setRoads(r);
@@ -95,63 +171,152 @@ export default function App() {
       hudPosRef.current.z = t.playerZ;
       hudPosRef.current.yaw = t.playerYaw;
       mpRef.current?.sendMove(t.playerX, t.floorY + 0.72, t.playerZ, t.playerYaw, t.speedKmh / 3.6, t.mounted);
-      setHud((prev) => ({ ...prev, ...t }));
+
+      // Collect nearby coins
+      setCoins((prev) => {
+        let collectedNow = 0;
+        const next = prev.map((c) => {
+          if (!c.taken && Math.hypot(t.playerX - c.x, t.playerZ - c.z) < 2.2) {
+            collectedNow++;
+            return { ...c, taken: true };
+          }
+          return c;
+        });
+        if (collectedNow > 0) {
+          soundEngine.chime(820);
+          setHud((h) => {
+            const nextXp = h.xp + collectedNow * 20;
+            return {
+              ...h,
+              npr: h.npr + collectedNow * 25,
+              xp: nextXp,
+              level: Math.floor(nextXp / 200) + 1,
+              coinsCollected: h.coinsCollected + collectedNow,
+              toast: `+${collectedNow * 25} NPR · +${collectedNow * 20} XP!`
+            };
+          });
+        }
+        return collectedNow > 0 ? next : prev;
+      });
+
+      // Race checkpoint detection
+      setHud((h) => {
+        if (h.gameMode === 'Checkpoint Race') {
+          const cp = checkpoints[h.checkpointIdx];
+          if (cp && Math.hypot(t.playerX - cp.x, t.playerZ - cp.z) < 3.6) {
+            soundEngine.chime(760);
+            if (h.checkpointIdx + 1 >= checkpoints.length) {
+              const nextXp = h.xp + 120;
+              return {
+                ...h,
+                ...t,
+                checkpointIdx: 0,
+                raceTimer: 0,
+                npr: h.npr + 250,
+                xp: nextXp,
+                level: Math.floor(nextXp / 200) + 1,
+                missionsCompleted: h.missionsCompleted + 1,
+                wins: h.wins + 1,
+                toast: `Race Finished! +250 NPR · +120 XP (${h.raceTimer.toFixed(1)}s)`
+              };
+            }
+            return {
+              ...h,
+              ...t,
+              checkpointIdx: h.checkpointIdx + 1,
+              toast: `Checkpoint ${h.checkpointIdx + 1}/${checkpoints.length}!`
+            };
+          }
+        }
+        return { ...h, ...t };
+      });
     },
-    []
+    [checkpoints]
   );
 
-  const handleJoin = useCallback((opts: JoinOptions) => {
-    setLobbyError('');
-    mpRef.current?.disconnect();
-    const client = new MultiplayerClient(
-      (map) => setRemotePlayers(map),
-      (room, id) => {
-        setRoomInfo(room);
-        setMyId(id);
-        if (room) setJoined(true);
-      },
-      (msg) => {
+  const handleJoin = useCallback(
+    (opts: JoinOptions) => {
+      setLobbyError('');
+      mpRef.current?.disconnect();
+      const client = new MultiplayerClient(
+        (map) => setRemotePlayers(map),
+        (room, id) => {
+          setRoomInfo(room);
+          setMyId(id);
+          if (room) setJoined(true);
+        },
+        (msg) => {
+          const me = hudPosRef.current;
+          const dist = Math.round(Math.hypot(msg.x - me.x, msg.z - me.z));
+          if (dist > VOICE_RANGE && msg.id !== client.myId) return;
+          const clarity = dist <= 10 ? 1 : Math.max(0.25, 1 - (dist - 10) / (VOICE_RANGE - 10));
+          if (msg.id !== client.myId) {
+            playProximityChime(msg.x, msg.z, me.x, me.z, me.yaw, me.soundOn);
+          }
+          setChatLog((prev) => [
+            ...prev.slice(-7),
+            { id: `${msg.ts}-${msg.id}`, senderId: msg.id, name: msg.name, text: msg.text, dist, clarity, ts: msg.ts }
+          ]);
+        },
+        (connected) => setMpOnline(connected),
+        (errorMsg) => {
+          setLobbyError(errorMsg);
+          if (/Solo Mode/i.test(errorMsg)) {
+            setJoined(true);
+            setRoomInfo({
+              code: opts.code || 'SOLO',
+              name: opts.roomName || 'Nepal Solo',
+              mode: opts.mode || 'Free Ride',
+              maxPlayers: 1,
+              hostId: 'local',
+              count: 1,
+              players: [{ id: 'local', name: opts.name, color: opts.color, x: 0, y: 0.72, z: 8, yaw: 0, speed: 0, mounted: true }]
+            });
+            setMyId('local');
+            showToast('Solo Mode active — progress auto-saved locally');
+          }
+        },
+        (reason) => {
+          setJoined(false);
+          setRoomOpen(false);
+          setRoomInfo(null);
+          setRemotePlayers(new Map());
+          setLobbyError(reason);
+        }
+      );
+
+      client.onVoice = (msg) => {
         const me = hudPosRef.current;
-        const dist = Math.round(Math.hypot(msg.x - me.x, msg.z - me.z));
-        if (dist > VOICE_RANGE && msg.id !== client.myId) return;
-        const clarity = dist <= 10 ? 1 : Math.max(0.25, 1 - (dist - 10) / (VOICE_RANGE - 10));
-        if (msg.id !== client.myId) {
-          playProximityChime(msg.x, msg.z, me.x, me.z, me.yaw, me.soundOn);
-        }
-        setChatLog((prev) => [
-          ...prev.slice(-7),
-          { id: `${msg.ts}-${msg.id}`, senderId: msg.id, name: msg.name, text: msg.text, dist, clarity, ts: msg.ts }
-        ]);
-      },
-      (connected) => setMpOnline(connected),
-      (errorMsg) => {
-        setLobbyError(errorMsg);
-        if (/Solo Mode/i.test(errorMsg)) {
-          setJoined(true);
-          setRoomInfo({
-            code: opts.code || 'SOLO',
-            name: opts.roomName || 'Kathmandu Solo',
-            mode: opts.mode || 'Free Ride',
-            maxPlayers: 1,
-            hostId: 'local',
-            count: 1,
-            players: [{ id: 'local', name: opts.name, color: opts.color, x: 0, y: 0.72, z: 8, yaw: 0, speed: 0, mounted: true }]
+        if (!me.soundOn) return;
+        const dist = Math.hypot(msg.x - me.x, msg.z - me.z);
+        if (dist > VOICE_RANGE) return;
+        const vol = dist <= 10 ? 1 : Math.max(0.08, 1 - (dist - 10) / (VOICE_RANGE - 10));
+        try {
+          const audio = new Audio(msg.audio);
+          audio.volume = vol;
+          audio.play().catch(() => {});
+        } catch {}
+      };
+
+      client.onAction = (msg) => {
+        const me = hudPosRef.current;
+        if (Math.hypot(msg.x - me.x, msg.z - me.z) < 3.5) {
+          setHud((p) => {
+            const dmg = msg.kind === 'kick' ? 18 : 12;
+            const nextHp = p.hp - dmg;
+            if (nextHp <= 0) {
+              return { ...p, hp: 100, toast: `Knocked down by ${msg.name}! Respawned HP 100` };
+            }
+            return { ...p, hp: nextHp, toast: `${msg.name} hit you with a ${msg.kind}! (-${dmg} HP)` };
           });
-          setMyId('local');
-          showToast('Solo Mode active (no Node WebSocket server on host)');
         }
-      },
-      (reason) => {
-        setJoined(false);
-        setRoomOpen(false);
-        setRoomInfo(null);
-        setRemotePlayers(new Map());
-        setLobbyError(reason);
-      }
-    );
-    mpRef.current = client;
-    client.connectAndEnter(opts);
-  }, []);
+      };
+
+      mpRef.current = client;
+      client.connectAndEnter(opts);
+    },
+    [showToast]
+  );
 
   const handleLeaveRoom = useCallback(() => {
     mpRef.current?.disconnect();
@@ -170,63 +335,85 @@ export default function App() {
     mpRef.current?.sendChat(text);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      mpRef.current?.disconnect();
-    };
-  }, []);
+  const handleAttack = useCallback((kind: 'punch' | 'kick') => {
+    mpRef.current?.sendAction(kind);
+    showToast(kind === 'kick' ? 'Road Rash Kick! [K]' : 'Punch! [J]');
+  }, [showToast]);
 
-  const showToast = useCallback((msg: string) => {
-    setHud((prev) => ({ ...prev, toast: msg }));
-    setTimeout(() => {
-      setHud((prev) => (prev.toast === msg ? { ...prev, toast: '' } : prev));
-    }, 2600);
+  const handleStartVoice = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) return showToast('Mic not supported in this browser');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      chunksRef.current = [];
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          if (typeof reader.result === 'string') mpRef.current?.sendVoice(reader.result);
+        };
+        reader.readAsDataURL(blob);
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      recorderRef.current = rec;
+      rec.start();
+      setHud((p) => ({ ...p, micActive: true }));
+    } catch {
+      showToast('Allow microphone permission to talk nearby');
+    }
+  }, [showToast]);
+
+  const handleStopVoice = useCallback(() => {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+    setHud((p) => ({ ...p, micActive: false }));
   }, []);
 
   const handleToggleHome = useCallback((key: keyof HomeState) => {
     setHomeState((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const handleBuy = useCallback(
-    (item: 'chiya' | 'momo') => {
-      const cost = item === 'chiya' ? 40 : 120;
-      setHud((prev) => {
-        if (prev.npr < cost) {
-          return { ...prev, toast: `Not enough NPR! Need NPR ${cost}` };
-        }
-        soundEngine.chime(item === 'chiya' ? 680 : 760);
-        return {
-          ...prev,
-          npr: prev.npr - cost,
-          chiyaCount: item === 'chiya' ? prev.chiyaCount + 1 : prev.chiyaCount,
-          momoCount: item === 'momo' ? prev.momoCount + 1 : prev.momoCount,
-          toast: item === 'chiya' ? 'Bought Hot Masala Chiya! (-NPR 40)' : 'Bought Steamed Buff/Veg Momo! (-NPR 120)'
-        };
-      });
-      setTimeout(() => {
-        setHud((prev) => ({ ...prev, toast: '' }));
-      }, 2600);
-    },
-    []
-  );
-
-  const handleShakeHands = useCallback(
-    (name: string) => {
-      soundEngine.chime(620);
-      setHud((prev) => ({
+  const handleBuy = useCallback((item: 'chiya' | 'momo') => {
+    const cost = item === 'chiya' ? 40 : 120;
+    setHud((prev) => {
+      if (prev.npr < cost) return { ...prev, toast: `Not enough NPR! Need NPR ${cost}` };
+      soundEngine.chime(item === 'chiya' ? 680 : 760);
+      return {
         ...prev,
-        shakingHands: true,
-        toast: `Shook hands with ${name} — "Namaste! सन्चै हुनुहुन्छ?"`
-      }));
-      setTimeout(() => {
-        setHud((prev) => ({ ...prev, shakingHands: false }));
-      }, 1600);
-      setTimeout(() => {
-        setHud((prev) => ({ ...prev, toast: '' }));
-      }, 2800);
-    },
-    []
-  );
+        npr: prev.npr - cost,
+        hp: Math.min(100, prev.hp + (item === 'momo' ? 35 : 15)),
+        chiyaCount: item === 'chiya' ? prev.chiyaCount + 1 : prev.chiyaCount,
+        momoCount: item === 'momo' ? prev.momoCount + 1 : prev.momoCount,
+        toast: item === 'chiya' ? 'Bought Hot Masala Chiya! (+15 HP)' : 'Bought Steamed Momo! (+35 HP)'
+      };
+    });
+  }, []);
+
+  const handleShakeHands = useCallback((name: string) => {
+    soundEngine.chime(620);
+    setHud((prev) => ({
+      ...prev,
+      shakingHands: true,
+      toast: `Shook hands with ${name} — "Namaste! सन्चै हुनुहुन्छ?"`
+    }));
+    setTimeout(() => setHud((prev) => ({ ...prev, shakingHands: false })), 1600);
+  }, []);
+
+  const handleSelectCity = useCallback((cityId: CityId) => {
+    setHud((p) => ({ ...p, cityId, areaName: NEPAL_CITIES[cityId].subtitle, osmRoads: 0, osmBuildings: 0 }));
+    setCoins(makeCoins());
+    showToast(`Loading real OpenStreetMap for ${NEPAL_CITIES[cityId].name}...`);
+  }, [showToast]);
+
+  const handleSelectMode = useCallback((gameMode: GameMode) => {
+    setHud((p) => ({ ...p, gameMode, raceTimer: 0, checkpointIdx: 0 }));
+    if (gameMode === 'Collect & Earn') setCoins(makeCoins());
+    showToast(`Mode: ${gameMode}`);
+  }, [showToast]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -240,19 +427,22 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  useEffect(() => () => { mpRef.current?.disconnect(); }, []);
+
   const targetLm = LANDMARKS.find((l) => l.id === hud.targetId) || LANDMARKS[1];
 
   return (
     <>
       <Canvas
         shadows
-        camera={{ fov: 56, near: 0.2, far: 900, position: [0, 6, 18] }}
-        gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.02 }}
+        camera={{ fov: 56, near: 0.2, far: 1400, position: [0, 6, 18] }}
+        gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.04 }}
       >
         <Atmosphere timeMode={hud.timeMode} weatherMode={hud.weatherMode} />
 
         <Physics gravity={[0, -9.81, 0]}>
           <OSMWorld
+            cityId={hud.cityId}
             homeState={homeState}
             shakingHands={hud.shakingHands}
             onLoaded={handleOsmLoaded}
@@ -267,6 +457,7 @@ export default function App() {
             onToggleHome={handleToggleHome}
             onBuy={handleBuy}
             onShakeHands={handleShakeHands}
+            onAttack={handleAttack}
             onTelemetry={handleTelemetry}
             onPins={setPins}
             onToast={showToast}
@@ -274,7 +465,13 @@ export default function App() {
           <RemotePlayers players={remotePlayers} localX={hud.playerX} localZ={hud.playerZ} />
         </Physics>
 
-        {/* Glowing 3D Navigation Beacon at Target Landmark */}
+        <MissionObjects
+          gameMode={hud.gameMode}
+          coins={coins}
+          checkpoints={checkpoints}
+          checkpointIdx={hud.checkpointIdx}
+        />
+
         <mesh position={[targetLm.x, 0.14, targetLm.z]} rotation={[Math.PI / 2, 0, 0]}>
           <torusGeometry args={[2.6, 0.14, 10, 32]} />
           <meshBasicMaterial color="#ffcf6e" />
@@ -302,6 +499,10 @@ export default function App() {
             chatLog={chatLog}
             onSendChat={handleSendChat}
             onOpenRoom={() => setRoomOpen((v) => !v)}
+            onSelectCity={handleSelectCity}
+            onSelectMode={handleSelectMode}
+            onStartVoice={handleStartVoice}
+            onStopVoice={handleStopVoice}
             onTimeChange={(timeMode) => setHud((p) => ({ ...p, timeMode }))}
             onWeatherChange={(weatherMode) => setHud((p) => ({ ...p, weatherMode }))}
             onCameraChange={(cameraMode) => setHud((p) => ({ ...p, cameraMode }))}

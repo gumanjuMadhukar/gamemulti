@@ -1,6 +1,9 @@
+import { CityId } from './data/cities';
+
 export type TimeMode = 'morning' | 'golden' | 'dusk' | 'night';
 export type WeatherMode = 'clear' | 'rain' | 'mist';
 export type CameraMode = 'chase' | 'close' | 'fpv';
+export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena';
 
 export interface RoadSeg {
   x: number;
@@ -35,18 +38,19 @@ export interface LandmarkPin {
   dist: number;
 }
 
-export interface InteractableTarget {
-  id: string;
-  label: string;
-  ne?: string;
-  kind: 'door' | 'window' | 'person' | 'tea' | 'momo' | 'bike';
-}
-
 export interface HomeState {
   doorOpen: boolean;
   winLeftOpen: boolean;
   winRightOpen: boolean;
   winUpOpen: boolean;
+}
+
+export interface Collectible {
+  id: string;
+  x: number;
+  z: number;
+  kind: 'coin' | 'checkpoint';
+  taken: boolean;
 }
 
 export interface HudState {
@@ -59,6 +63,8 @@ export interface HudState {
   playerZ: number;
   playerYaw: number;
   areaName: string;
+  cityId: CityId;
+  gameMode: GameMode;
   osmRoads: number;
   osmBuildings: number;
   timeMode: TimeMode;
@@ -73,7 +79,19 @@ export interface HudState {
   targetBearingDeg: number;
   prompt: string;
   npr: number;
+  xp: number;
+  level: number;
+  hp: number;
   chiyaCount: number;
   momoCount: number;
+  coinsCollected: number;
+  missionsCompleted: number;
+  wins: number;
+  raceTimer: number;
+  raceActive: boolean;
+  checkpointIdx: number;
+  checkpointTotal: number;
   shakingHands: boolean;
+  attacking: '' | 'punch' | 'kick';
+  micActive: boolean;
 }

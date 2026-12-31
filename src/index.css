@@ -460,6 +460,21 @@ html, body, #root {
   cursor: pointer;
 }
 
+.mic-btn {
+  background: rgba(255, 255, 255, 0.14) !important;
+  padding: 7px 9px !important;
+}
+
+.mic-btn.live {
+  background: #dc2626 !important;
+  box-shadow: 0 0 12px #ef4444;
+}
+
+.race-pill {
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.55);
+}
+
 /* 3D Remote Player Tags & Speech Bubbles */
 .remote-tag {
   display: inline-flex;

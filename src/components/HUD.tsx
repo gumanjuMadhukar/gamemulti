@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { CITY_LIST, CityId } from '../data/cities';
 import { LANDMARKS, TIME_PRESETS, WEATHER_PRESETS } from '../data/kathmandu';
 import { ChatMessage } from '../net/multiplayer';
-import { CameraMode, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from '../types';
+import { CameraMode, GameMode, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from '../types';
+
+const GAME_MODE_LIST: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena'];
 
 const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
@@ -17,6 +20,10 @@ export function HUD({
   chatLog,
   onSendChat,
   onOpenRoom,
+  onSelectCity,
+  onSelectMode,
+  onStartVoice,
+  onStopVoice,
   onTimeChange,
   onWeatherChange,
   onCameraChange,
@@ -33,6 +40,10 @@ export function HUD({
   chatLog: ChatMessage[];
   onSendChat: (text: string) => void;
   onOpenRoom: () => void;
+  onSelectCity: (city: CityId) => void;
+  onSelectMode: (mode: GameMode) => void;
+  onStartVoice: () => void;
+  onStopVoice: () => void;
   onTimeChange: (m: TimeMode) => void;
   onWeatherChange: (m: WeatherMode) => void;
   onCameraChange: (m: CameraMode) => void;
@@ -142,14 +153,54 @@ export function HUD({
         <div className="nav-card">
           <div className="pill wallet-pill">
             <span className={`mp-dot ${mpOnline ? 'on' : ''}`} />
-            <span>{mpOnline ? `${onlineCount} online` : 'Offline'}</span>
+            <span>{mpOnline ? `${onlineCount} online` : 'Solo'}</span>
+            <span className="sep">·</span>
+            <span>Lv.{state.level}</span>
+            <span className="sep">·</span>
+            <span>HP <b>{state.hp}</b></span>
             <span className="sep">·</span>
             <span>NPR <b>{state.npr}</b></span>
             <span className="sep">·</span>
-            <span>Chiya {state.chiyaCount}</span>
-            <span className="sep">·</span>
-            <span>Momo {state.momoCount}</span>
+            <span>Coins {state.coinsCollected}</span>
           </div>
+          <div className="nav-row">
+            <select
+              className="nav-select"
+              value={state.cityId}
+              onChange={(e) => {
+                e.currentTarget.blur();
+                onSelectCity(e.target.value as CityId);
+              }}
+              aria-label="Select City"
+            >
+              {CITY_LIST.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Map: {c.name}
+                </option>
+              ))}
+            </select>
+            <span className="sep">·</span>
+            <select
+              className="nav-select"
+              value={state.gameMode}
+              onChange={(e) => {
+                e.currentTarget.blur();
+                onSelectMode(e.target.value as GameMode);
+              }}
+              aria-label="Select Mode"
+            >
+              {GAME_MODE_LIST.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+          {state.gameMode === 'Checkpoint Race' && (
+            <div className="pill race-pill">
+              Checkpoint <b>{state.checkpointIdx + 1}/{state.checkpointTotal}</b> · {state.raceTimer.toFixed(1)}s
+            </div>
+          )}
           <div className="nav-row">
             <span
               className="nav-arrow"
@@ -223,6 +274,18 @@ export function HUD({
             onKeyDown={(e) => e.stopPropagation()}
             onKeyUp={(e) => e.stopPropagation()}
           />
+          <button
+            type="button"
+            className={`mic-btn ${state.micActive ? 'live' : ''}`}
+            onMouseDown={onStartVoice}
+            onMouseUp={onStopVoice}
+            onMouseLeave={() => { if (state.micActive) onStopVoice(); }}
+            onTouchStart={onStartVoice}
+            onTouchEnd={onStopVoice}
+            title="Hold to talk (45m proximity voice)"
+          >
+            {state.micActive ? '● REC' : '🎤'}
+          </button>
           <button type="submit">Send</button>
         </form>
       </div>
@@ -238,7 +301,7 @@ export function HUD({
         </div>
 
         <div className="action-hint">
-          <kbd>E</kbd> {state.mounted ? 'Get off' : 'Mount bike'}
+          <kbd>E</kbd> {state.mounted ? 'Walk' : 'Ride'} · <kbd>J</kbd> Punch · <kbd>K</kbd> Kick
         </div>
 
         <div className="speed-minimal">

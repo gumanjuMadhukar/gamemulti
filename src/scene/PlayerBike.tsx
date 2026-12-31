@@ -65,6 +65,7 @@ export function PlayerBike({
   onToggleHome,
   onBuy,
   onShakeHands,
+  onAttack,
   onTelemetry,
   onPins,
   onToast
@@ -78,6 +79,7 @@ export function PlayerBike({
   onToggleHome: (key: keyof HomeState) => void;
   onBuy: (item: 'chiya' | 'momo') => void;
   onShakeHands: (name: string) => void;
+  onAttack: (kind: 'punch' | 'kick') => void;
   onTelemetry: (t: Telemetry) => void;
   onPins: (pins: LandmarkPin[]) => void;
   onToast: (msg: string) => void;
@@ -101,6 +103,11 @@ export function PlayerBike({
   const lean = useRef(0);
   const wheelie = useRef(0);
   const waveRef = useRef(0);
+  const attackRef = useRef<'' | 'punch' | 'kick'>('');
+  const attackTimer = useRef(0);
+  const camOrbitYaw = useRef(0);
+  const dragging = useRef(false);
+  const lastMouseX = useRef(0);
   const homeRef = useRef(homeState);
   homeRef.current = homeState;
 
@@ -169,17 +176,60 @@ export function PlayerBike({
           onBuy('momo');
         }
       }
+      if (k === 'k') {
+        attackRef.current = 'kick';
+        attackTimer.current = 0.42;
+        soundEngine.chime(220);
+        onAttack('kick');
+      }
+      if (k === 'j') {
+        attackRef.current = 'punch';
+        attackTimer.current = 0.35;
+        soundEngine.chime(300);
+        onAttack('punch');
+      }
     };
     const up = (e: KeyboardEvent) => {
       keys.current[e.key.toLowerCase()] = false;
     };
+    const onMouseDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
+      if (e.button === 0) {
+        dragging.current = true;
+        lastMouseX.current = e.clientX;
+      } else if (e.button === 2) {
+        attackRef.current = 'kick';
+        attackTimer.current = 0.42;
+        onAttack('kick');
+      }
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (!dragging.current) return;
+      const dx = e.clientX - lastMouseX.current;
+      lastMouseX.current = e.clientX;
+      camOrbitYaw.current -= dx * 0.006;
+    };
+    const onMouseUp = () => {
+      dragging.current = false;
+    };
+    const onContext = (e: MouseEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'CANVAS') e.preventDefault();
+    };
     window.addEventListener('keydown', down, { passive: false });
     window.addEventListener('keyup', up);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('contextmenu', onContext);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('contextmenu', onContext);
     };
-  }, [onBuy, onShakeHands, onToast, onToggleHome]);
+  }, [onAttack, onBuy, onShakeHands, onToast, onToggleHome]);
 
   useFrame((state, rawDt) => {
     const body = bodyRef.current;
@@ -187,6 +237,13 @@ export function PlayerBike({
     const k = keys.current;
     const grip = WEATHER_PRESETS[weatherMode].grip;
     if (waveRef.current > 0) waveRef.current = Math.max(0, waveRef.current - dt);
+    if (attackTimer.current > 0) {
+      attackTimer.current = Math.max(0, attackTimer.current - dt);
+      if (attackTimer.current === 0) attackRef.current = '';
+    }
+    if (!dragging.current) {
+      camOrbitYaw.current = THREE.MathUtils.lerp(camOrbitYaw.current, 0, dt * 1.5);
+    }
 
     const throttle = (k['w'] || k['arrowup'] ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0);
     const steer = (k['a'] || k['arrowleft'] ? 1 : 0) - (k['d'] || k['arrowright'] ? 1 : 0);
@@ -329,10 +386,11 @@ export function PlayerBike({
     } else {
       const dist = cameraMode === 'close' ? 4.6 : 7.4;
       const height = cameraMode === 'close' ? 2.1 : 3.2;
+      const viewYaw = yaw.current + camOrbitYaw.current;
       const desired = new THREE.Vector3(
-        px + Math.sin(yaw.current) * dist,
+        px + Math.sin(viewYaw) * dist,
         py + height,
-        pz + Math.cos(yaw.current) * dist
+        pz + Math.cos(viewYaw) * dist
       );
       camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
       camLookAt.current.lerp(new THREE.Vector3(px, py + 0.55, pz), 1 - Math.exp(-12 * dt));
@@ -423,9 +481,9 @@ export function PlayerBike({
             <BulletMotorcycle frontWheelRef={frontWheelRef} rearWheelRef={rearWheelRef} />
           </group>
 
-          {/* Custom Everyday Nepali Motorcycle Rider (proper seated & walking joints) */}
+          {/* Custom Everyday Nepali Motorcycle Rider (proper seated, walking, kick & punch joints) */}
           <Suspense fallback={null}>
-            <NepaliRider speedRef={speed} mountedRef={mounted} waveRef={waveRef} />
+            <NepaliRider speedRef={speed} mountedRef={mounted} waveRef={waveRef} attackRef={attackRef} />
           </Suspense>
         </group>
       </group>

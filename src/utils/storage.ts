@@ -1,0 +1,47 @@
+import { CityId } from '../data/cities';
+
+export interface SaveProgress {
+  npr: number;
+  xp: number;
+  level: number;
+  chiyaCount: number;
+  momoCount: number;
+  coinsCollected: number;
+  missionsCompleted: number;
+  wins: number;
+  lastCity: CityId;
+  bestRaceSec: number | null;
+}
+
+const KEY = 'yatra.kathmandu.save.v1';
+
+export const DEFAULT_SAVE: SaveProgress = {
+  npr: 500,
+  xp: 0,
+  level: 1,
+  chiyaCount: 0,
+  momoCount: 0,
+  coinsCollected: 0,
+  missionsCompleted: 0,
+  wins: 0,
+  lastCity: 'kathmandu',
+  bestRaceSec: null
+};
+
+export function loadProgress(): SaveProgress {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return DEFAULT_SAVE;
+    return { ...DEFAULT_SAVE, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_SAVE;
+  }
+}
+
+export function saveProgress(p: SaveProgress) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(p));
+  } catch {
+    // Ignore storage quota errors
+  }
+}

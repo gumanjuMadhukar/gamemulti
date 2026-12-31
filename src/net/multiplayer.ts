@@ -117,6 +117,9 @@ export class MultiplayerClient {
   private players = new Map<string, RemotePlayer>();
   private lastSend = 0;
 
+  public onVoice: ((msg: { id: string; name: string; audio: string; x: number; z: number }) => void) | null = null;
+  public onAction: ((msg: { id: string; name: string; kind: 'punch' | 'kick'; x: number; z: number }) => void) | null = null;
+
   constructor(
     private onPlayersChange: (players: Map<string, RemotePlayer>) => void,
     private onRoomChange: (room: RoomInfo | null, myId: string | null) => void,
@@ -224,6 +227,10 @@ export class MultiplayerClient {
           }
         }
         this.onChat(msg);
+      } else if (msg.type === 'voice') {
+        this.onVoice?.(msg);
+      } else if (msg.type === 'action') {
+        this.onAction?.(msg);
       } else if (msg.type === 'error') {
         this.onError(String(msg.message || 'Room error'));
       } else if (msg.type === 'kicked') {
@@ -257,6 +264,16 @@ export class MultiplayerClient {
   sendChat(text: string) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'chat', text }));
+  }
+
+  sendVoice(audioDataUrl: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'voice', audio: audioDataUrl }));
+  }
+
+  sendAction(kind: 'punch' | 'kick') {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'action', kind }));
   }
 
   kickPlayer(targetId: string) {

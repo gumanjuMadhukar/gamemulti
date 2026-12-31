@@ -2,7 +2,7 @@ import { memo, Suspense, useEffect, useMemo, useState } from 'react';
 import { useTexture } from '@react-three/drei';
 import { RigidBody, CuboidCollider } from '@react-three/rapier';
 import * as THREE from 'three';
-import { CENTER_LAT, CENTER_LON } from '../data/kathmandu';
+import { CityId, NEPAL_CITIES } from '../data/cities';
 import { BuildingFootprint, HomeState, RoadSeg } from '../types';
 import { StreetLife } from './StreetLife';
 import { InteractiveHome } from './InteractiveHome';
@@ -182,14 +182,17 @@ function ExtrudedOSMBuilding({
 }
 
 function OSMWorldInner({
+  cityId,
   homeState,
   shakingHands,
   onLoaded
 }: {
+  cityId: CityId;
   homeState: HomeState;
   shakingHands: boolean;
   onLoaded: (roads: RoadSeg[], buildings: BuildingFootprint[]) => void;
 }) {
+  const city = NEPAL_CITIES[cityId];
   const [roads, setRoads] = useState<RoadSeg[]>([]);
   const [buildings, setBuildings] = useState<BuildingFootprint[]>([]);
   const [trees, setTrees] = useState<[number, number][]>([]);
@@ -233,21 +236,24 @@ function OSMWorldInner({
   }, [pavingDiff, pavingNorm, pavingRough, brickDiff, brickNorm, asphaltNorm]);
 
   useEffect(() => {
-    const query = `[out:json][timeout:14];(way["highway"](around:250,${CENTER_LAT},${CENTER_LON});way["building"](around:210,${CENTER_LAT},${CENTER_LON});node["natural"="tree"](around:210,${CENTER_LAT},${CENTER_LON}););out geom;`;
+    const query = `[out:json][timeout:14];(way["highway"](around:${city.radius},${city.lat},${city.lon});way["building"](around:${city.radius - 30},${city.lat},${city.lon});node["natural"="tree"](around:${city.radius - 30},${city.lat},${city.lon}););out geom;`;
+    setRoads([]);
+    setBuildings([]);
+    setTrees([]);
     fetch('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(query))
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!data?.elements) return;
         const mLat = 111132;
-        const mLon = 111320 * Math.cos((CENTER_LAT * Math.PI) / 180);
+        const mLon = 111320 * Math.cos((city.lat * Math.PI) / 180);
         const rOut: RoadSeg[] = [];
         const bOut: BuildingFootprint[] = [];
         const tOut: [number, number][] = [];
-        const palette = ['#ebd4c6', '#dfc0ad', '#f0e7dc', '#d5a894', '#e3d5c8'];
+        const palette = city.buildingPalette;
 
         for (const el of data.elements) {
           if (el.type === 'node' && el.tags?.natural === 'tree') {
-            tOut.push([(el.lon - CENTER_LON) * mLon, -(el.lat - CENTER_LAT) * mLat]);
+            tOut.push([(el.lon - city.lon) * mLon, -(el.lat - city.lat) * mLat]);
             continue;
           }
           if (!el.geometry || el.geometry.length < 2) continue;
@@ -256,18 +262,18 @@ function OSMWorldInner({
             for (let i = 0; i < el.geometry.length - 1; i++) {
               const a = el.geometry[i];
               const b = el.geometry[i + 1];
-              const ax = (a.lon - CENTER_LON) * mLon;
-              const az = -(a.lat - CENTER_LAT) * mLat;
-              const bx = (b.lon - CENTER_LON) * mLon;
-              const bz = -(b.lat - CENTER_LAT) * mLat;
+              const ax = (a.lon - city.lon) * mLon;
+              const az = -(a.lat - city.lat) * mLat;
+              const bx = (b.lon - city.lon) * mLon;
+              const bz = -(b.lat - city.lat) * mLat;
               const len = Math.hypot(bx - ax, bz - az);
               if (len < 1 || len > 160) continue;
               rOut.push({ x: (ax + bx) / 2, z: (az + bz) / 2, len, rotY: Math.atan2(bx - ax, bz - az), width });
             }
           } else if (el.tags?.building && el.geometry.length >= 3 && bOut.length < 180) {
             const pts: [number, number][] = el.geometry.map((pt: { lat: number; lon: number }) => [
-              (pt.lon - CENTER_LON) * mLon,
-              -(pt.lat - CENTER_LAT) * mLat
+              (pt.lon - city.lon) * mLon,
+              -(pt.lat - city.lat) * mLat
             ]);
             let sx = 0, sz = 0;
             for (const [px, pz] of pts) { sx += px; sz += pz; }
@@ -275,8 +281,7 @@ function OSMWorldInner({
             const cz = sz / pts.length;
             const levels = Number(el.tags['building:levels']) || (2 + (bOut.length % 4));
             const h = levels * 3.4;
-            // Keep Basantapur Plaza, Interactive Home, and Chiya Courtyard clear!
-            const inCourtyard = cx > -16 && cx < 24 && cz > -16 && cz < 12;
+            const inCourtyard = cityId === 'kathmandu' && cx > -16 && cx < 24 && cz > -16 && cz < 12;
             if (!inCourtyard && Math.hypot(cx, cz) > 14) {
               bOut.push({ points: pts, cx, cz, h, color: palette[bOut.length % palette.length] });
             }
@@ -288,7 +293,7 @@ function OSMWorldInner({
         onLoaded(rOut, bOut);
       })
       .catch(() => {});
-  }, [onLoaded]);
+  }, [city, cityId, onLoaded]);
 
   const lamps = useMemo(() => roads.filter((_, i) => i % 14 === 0 && roads[i].len > 10), [roads]);
 
@@ -368,8 +373,13 @@ function OSMWorldInner({
         />
       ))}
 
-      {/* Interactive Walkable Newari Home (Door, Windows, Stairs, Balcony) */}
-      <InteractiveHome homeState={homeState} brickDiff={brickDiff} brickNorm={brickNorm} />
+      <mesh
+        position={[Math.cos(0) * 0, 0, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        visible={false}
+      />
+      {/* Interactive Walkable Newari Home (Kathmandu) */}
+      {cityId === 'kathmandu' && <InteractiveHome homeState={homeState} brickDiff={brickDiff} brickNorm={brickNorm} />}
 
       {/* Courtyard Tea/Momo Stall & Social Life */}
       <Suspense fallback={null}>
@@ -409,17 +419,19 @@ function OSMWorldInner({
 }
 
 export const OSMWorld = memo(function OSMWorld({
+  cityId,
   homeState,
   shakingHands,
   onLoaded
 }: {
+  cityId: CityId;
   homeState: HomeState;
   shakingHands: boolean;
   onLoaded: (roads: RoadSeg[], buildings: BuildingFootprint[]) => void;
 }) {
   return (
     <Suspense fallback={null}>
-      <OSMWorldInner homeState={homeState} shakingHands={shakingHands} onLoaded={onLoaded} />
+      <OSMWorldInner cityId={cityId} homeState={homeState} shakingHands={shakingHands} onLoaded={onLoaded} />
     </Suspense>
   );
 });

@@ -28,13 +28,37 @@ jobs:
           VITE_WS_URL: wss://dose-madonna-rpg-employer.trycloudflare.com
         run: npm run build
 
-      - name: Deploy dist/ to cPanel via SFTP (SSH port 22)
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: 216.14.124.9
-          username: emperor
-          password: "13@Dh21KeaRe@"
-          port: 2233
-          source: "dist/*"
-          target: /home/emperor/game.madhukargumanju.com.np/
-          strip_components: 1
+      - name: Package dist/ into deploy.zip
+        run: |
+          cp public/.htaccess dist/.htaccess
+          cd dist && zip -r ../deploy.zip . -x "*.map"
+
+      - name: Upload & extract deploy.zip via cPanel HTTPS API (port 2083)
+        env:
+          CPANEL_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
+        run: |
+          if [ -z "$CPANEL_TOKEN" ]; then
+            echo "ERROR: Add CPANEL_API_TOKEN in GitHub Repository Secrets!"
+            exit 1
+          fi
+          TARGET_DIR="/home/emperor/game.madhukargumanju.com.np"
+          HOST="https://madhukargumanju.com.np:2083"
+
+          echo "Uploading deploy.zip to $TARGET_DIR..."
+          curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
+            -F "dir=${TARGET_DIR}" \
+            -F "overwrite=1" \
+            -F "file-1=@deploy.zip" \
+            "${HOST}/execute/Fileman/upload_files"
+
+          echo ""
+          echo "Extracting deploy.zip..."
+          curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
+            "${HOST}/json-api/cpanel?cpanel_jsonapi_apiversion=2&cpanel_jsonapi_module=Fileman&cpanel_jsonapi_func=fileop&op=extract&sourcefiles=${TARGET_DIR}/deploy.zip&destfiles=${TARGET_DIR}&overwrite=1"
+
+          echo ""
+          echo "Removing temporary deploy.zip..."
+          curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
+            "${HOST}/json-api/cpanel?cpanel_jsonapi_apiversion=2&cpanel_jsonapi_module=Fileman&cpanel_jsonapi_func=fileop&op=unlink&sourcefiles=${TARGET_DIR}/deploy.zip"
+          echo ""
+          echo "Deploy complete!"

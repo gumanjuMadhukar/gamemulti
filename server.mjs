@@ -79,7 +79,7 @@ const server = http.createServer((req, res) => {
       count: r.clients.size,
       maxPlayers: r.maxPlayers
     }));
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
     res.end(JSON.stringify({ rooms: list }));
     return;
   }
@@ -222,6 +222,29 @@ wss.on('connection', (ws) => {
         z: currentPlayer.z,
         ts: Date.now()
       });
+    } else if (msg.type === 'voice' && currentRoom) {
+      if (currentPlayer.muted) return;
+      const audio = String(msg.audio || '');
+      if (!audio || audio.length > 380000) return;
+      broadcastRoom(currentRoom, {
+        type: 'voice',
+        id,
+        name: currentPlayer.name,
+        audio,
+        x: currentPlayer.x,
+        z: currentPlayer.z,
+        ts: Date.now()
+      }, ws);
+    } else if (msg.type === 'action' && currentRoom) {
+      broadcastRoom(currentRoom, {
+        type: 'action',
+        id,
+        name: currentPlayer.name,
+        kind: msg.kind === 'kick' ? 'kick' : 'punch',
+        x: currentPlayer.x,
+        z: currentPlayer.z,
+        ts: Date.now()
+      }, ws);
     } else if (msg.type === 'kick_player' && currentRoom && currentRoom.hostId === id) {
       const targetId = String(msg.targetId || '');
       const entry = currentRoom.clients.get(targetId);

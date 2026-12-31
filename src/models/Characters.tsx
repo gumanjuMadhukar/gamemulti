@@ -6,11 +6,13 @@ import * as THREE from 'three';
 export function NepaliRider({
   speedRef,
   mountedRef,
-  waveRef
+  waveRef,
+  attackRef
 }: {
   speedRef: React.MutableRefObject<number>;
   mountedRef: React.MutableRefObject<boolean>;
   waveRef: React.MutableRefObject<number>;
+  attackRef?: React.MutableRefObject<'' | 'punch' | 'kick'>;
 }) {
   const rootRef = useRef<THREE.Group>(null);
   const torsoRef = useRef<THREE.Group>(null);
@@ -36,17 +38,24 @@ export function NepaliRider({
       rootRef.current.position.z = THREE.MathUtils.lerp(rootRef.current.position.z, targetZ, dt * 10);
     }
 
+    const atk = attackRef?.current || '';
     if (isMounted) {
       // Natural straddling seated riding pose gripping the handlebars
       if (torsoRef.current) torsoRef.current.rotation.x = THREE.MathUtils.lerp(torsoRef.current.rotation.x, 0.24, dt * 10);
       if (legL.current) legL.current.rotation.set(-1.05, 0, -0.26);
-      if (legR.current) legR.current.rotation.set(-1.05, 0, 0.26);
+      // Road Rash Kick while riding!
+      if (legR.current) {
+        if (atk === 'kick') legR.current.rotation.set(-0.35, 0, 1.25);
+        else legR.current.rotation.set(-1.05, 0, 0.26);
+      }
       if (kneeL.current) kneeL.current.rotation.x = 1.2;
-      if (kneeR.current) kneeR.current.rotation.x = 1.2;
+      if (kneeR.current) kneeR.current.rotation.x = atk === 'kick' ? 0.15 : 1.2;
       if (armL.current) armL.current.rotation.set(-1.12, 0.14, 0.06);
-      if (armR.current) armR.current.rotation.set(-1.12, -0.14, -0.06);
+      if (armR.current) {
+        armR.current.rotation.set(atk === 'punch' ? -1.55 : -1.12, -0.14, -0.06);
+      }
       if (elbowL.current) elbowL.current.rotation.x = -0.32;
-      if (elbowR.current) elbowR.current.rotation.x = -0.32;
+      if (elbowR.current) elbowR.current.rotation.x = atk === 'punch' ? -0.08 : -0.32;
     } else {
       // Smooth natural walking / running stride
       const walking = ms > 0.25;
@@ -59,16 +68,16 @@ export function NepaliRider({
         torsoRef.current.rotation.x = THREE.MathUtils.lerp(torsoRef.current.rotation.x, bow, dt * 10);
       }
       if (legL.current) legL.current.rotation.set(swing, 0, 0);
-      if (legR.current) legR.current.rotation.set(-swing, 0, 0);
+      if (legR.current) legR.current.rotation.set(atk === 'kick' ? -1.35 : -swing, 0, 0);
       if (kneeL.current) kneeL.current.rotation.x = Math.max(0, -swing * 0.65);
-      if (kneeR.current) kneeR.current.rotation.x = Math.max(0, swing * 0.65);
+      if (kneeR.current) kneeR.current.rotation.x = atk === 'kick' ? 0.1 : Math.max(0, swing * 0.65);
       if (armL.current) armL.current.rotation.set(-swing * 0.72, 0, -0.06);
       if (armR.current) {
-        const wave = waveRef.current > 0 ? -1.4 : swing * 0.72;
+        const wave = atk === 'punch' ? -1.65 : waveRef.current > 0 ? -1.4 : swing * 0.72;
         armR.current.rotation.set(wave, 0, 0.06);
       }
       if (elbowL.current) elbowL.current.rotation.x = -0.25;
-      if (elbowR.current) elbowR.current.rotation.x = waveRef.current > 0 ? -0.45 : -0.25;
+      if (elbowR.current) elbowR.current.rotation.x = atk === 'punch' ? -0.05 : waveRef.current > 0 ? -0.45 : -0.25;
     }
   });
 
