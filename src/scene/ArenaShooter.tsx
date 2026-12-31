@@ -434,18 +434,85 @@ export function ArenaShooter({
     <group name="arena-shooter-tdm">
       <pointLight ref={flashRef} color="#ffd166" distance={20} decay={2} intensity={0} />
 
-      {/* PUBG Warehouse Shipping Containers */}
+      {/* Dedicated PUBG Warehouse / 1v1 Arena Battlefield Compound */}
+      {/* Packed-dirt & tactical concrete floor pad */}
+      <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[38, 38]} />
+        <meshStandardMaterial color="#8f7e65" roughness={0.96} />
+      </mesh>
+      {/* Concrete center runway lane */}
+      <mesh position={[0, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[6.2, 36]} />
+        <meshStandardMaterial color="#6e6b64" roughness={0.92} />
+      </mesh>
+      {/* Perimeter concrete walls enclosing the 38m x 38m arena */}
+      {[[0, -19, 38.6, 0.8], [0, 19, 38.6, 0.8], [-19, 0, 0.8, 38.6], [19, 0, 0.8, 38.6]].map(([wx, wz, ww, wd], i) => (
+        <group key={`wall-${i}`} position={[wx, 1.85, wz]}>
+          <mesh castShadow receiveShadow>
+            <boxGeometry args={[ww, 3.7, wd]} />
+            <meshStandardMaterial color="#6b6862" roughness={0.9} />
+          </mesh>
+          <mesh position={[0, 1.78, 0]}>
+            <boxGeometry args={[ww + 0.06, 0.22, wd + 0.06]} />
+            <meshStandardMaterial color="#ca8a04" roughness={0.6} />
+          </mesh>
+        </group>
+      ))}
+      {/* 4 Corner Guard Towers with Floodlight Masts */}
+      {[[-17.2, -17.2], [17.2, -17.2], [-17.2, 17.2], [17.2, 17.2]].map(([tx, tz], i) => (
+        <group key={`twr-${i}`} position={[tx, 0, tz]}>
+          <mesh position={[0, 3.4, 0]} castShadow>
+            <boxGeometry args={[2.6, 6.8, 2.6]} />
+            <meshStandardMaterial color="#4b5563" roughness={0.82} />
+          </mesh>
+          <mesh position={[0, 7.1, 0]}>
+            <boxGeometry args={[3.4, 0.5, 3.4]} />
+            <meshStandardMaterial color="#334155" metalness={0.5} />
+          </mesh>
+          <mesh position={[0, 8.6, 0]}>
+            <cylinderGeometry args={[0.1, 0.14, 3.0, 8]} />
+            <meshStandardMaterial color="#1f2937" metalness={0.7} />
+          </mesh>
+          <mesh position={[0, 10.1, 0]}>
+            <boxGeometry args={[1.3, 0.45, 0.35]} />
+            <meshStandardMaterial color="#fff8e1" emissive="#ffe599" emissiveIntensity={1.6} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Ribbed Shipping Containers (PUBG Warehouse flanking lanes) */}
       {CONTAINERS.map((c, i) => (
         <group key={`cont-${i}`} position={[c.x, c.h / 2, c.z]} rotation={[0, c.rot, 0]}>
           <mesh castShadow receiveShadow>
             <boxGeometry args={[c.w, c.h, c.d]} />
-            <meshStandardMaterial color={c.color} roughness={0.62} metalness={0.35} />
+            <meshStandardMaterial color={c.color} roughness={0.58} metalness={0.42} />
           </mesh>
-          <mesh position={[0, c.h * 0.44, 0]}>
-            <boxGeometry args={[c.w + 0.08, 0.16, c.d + 0.08]} />
-            <meshStandardMaterial color="#1e293b" roughness={0.7} />
+          {/* Steel vertical corrugation ribs for realistic container look */}
+          {Array.from({ length: 7 }, (_, ri) => (
+            <mesh key={ri} position={[0, 0, -c.d * 0.42 + ri * (c.d * 0.14)]}>
+              <boxGeometry args={[c.w + 0.08, c.h - 0.18, 0.14]} />
+              <meshStandardMaterial color={c.color} roughness={0.5} metalness={0.5} />
+            </mesh>
+          ))}
+          <mesh position={[0, c.h * 0.46, 0]}>
+            <boxGeometry args={[c.w + 0.1, 0.16, c.d + 0.1]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.68} />
           </mesh>
         </group>
+      ))}
+
+      {/* Oil Drum Stacks & Wooden Supply Crates */}
+      {[[-8.2, -0.5, '#1d4ed8'], [-8.2, 0.5, '#b91c1c'], [8.4, 2.2, '#1d4ed8'], [8.4, 3.2, '#d97706']].map(([dx, dz, col], i) => (
+        <mesh key={`drm-${i}`} position={[dx as number, 0.52, dz as number]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.34, 0.34, 1.04, 16]} />
+          <meshStandardMaterial color={col as string} metalness={0.55} roughness={0.45} />
+        </mesh>
+      ))}
+      {[[-3.4, -7.8], [3.6, -7.2], [-2.2, 9.5], [3.4, 9.0]].map(([cx, cz], i) => (
+        <mesh key={`scrt-${i}`} position={[cx, 0.6, cz]} castShadow receiveShadow>
+          <boxGeometry args={[1.25, 1.2, 1.25]} />
+          <meshStandardMaterial color="#8b6239" roughness={0.9} />
+        </mesh>
       ))}
 
       {/* Low Peeking Cover Barricades */}

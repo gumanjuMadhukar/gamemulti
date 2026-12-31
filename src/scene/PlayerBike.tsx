@@ -541,10 +541,32 @@ export const PlayerBike = memo(function PlayerBike({
       ride.braking = false;
     }
 
-    if (mounted.current) speed.current = bike.v;
-    else {
-      speed.current = THREE.MathUtils.lerp(speed.current, go * (k['shift'] ? 6.2 : 3.4), 1 - Math.exp(-12 * dt));
-      yaw.current += steer * 2.6 * dt;
+    let nx = pos.current.x;
+    let nz = pos.current.z;
+    if (arenaState.active && mounted.current) {
+      mounted.current = false;
+      ride.mounted = false;
+    }
+    if (mounted.current && !arenaState.active) {
+      speed.current = bike.v;
+      nx = pos.current.x - Math.sin(yaw.current) * speed.current * dt;
+      nz = pos.current.z - Math.cos(yaw.current) * speed.current * dt;
+    } else {
+      // TRUE FPS/TPS WASD: W/S move forward/back, A/D STRAFE left/right, MOUSE controls the screen!
+      const moveSpeed = k['shift'] ? 7.2 : arenaState.active && arenaState.ads ? 3.2 : 4.8;
+      const strafe = (k['d'] || k['arrowright'] ? 1 : 0) - (k['a'] || k['arrowleft'] ? 1 : 0);
+      const fwdLen = Math.hypot(go, strafe);
+      const fIn = fwdLen > 0 ? go / fwdLen : 0;
+      const sIn = fwdLen > 0 ? strafe / fwdLen : 0;
+      const fx = -Math.sin(yaw.current);
+      const fz = -Math.cos(yaw.current);
+      const rx = Math.cos(yaw.current);
+      const rz = -Math.sin(yaw.current);
+      const vx = (fx * fIn + rx * sIn) * moveSpeed;
+      const vz = (fz * fIn + rz * sIn) * moveSpeed;
+      speed.current = THREE.MathUtils.lerp(speed.current, Math.hypot(vx, vz) * (fIn < 0 ? -1 : 1), 1 - Math.exp(-14 * dt));
+      nx = pos.current.x + vx * dt;
+      nz = pos.current.z + vz * dt;
     }
     const absMs = Math.abs(speed.current);
 
@@ -562,9 +584,6 @@ export const PlayerBike = memo(function PlayerBike({
       bikeTiltRef.current.rotation.set(nod, 0, mounted.current ? roll : 0.15);
       bikeTiltRef.current.position.y = -0.72 + bump;
     }
-
-    const nx = pos.current.x - Math.sin(yaw.current) * speed.current * dt;
-    const nz = pos.current.z - Math.cos(yaw.current) * speed.current * dt;
 
     const { minX, maxX, minZ, maxZ, doorX, doorHalfW } = HOME_BOUNDS;
     const wasInside = hasHome &&
