@@ -40,6 +40,8 @@ export const arenaState = {
   ads: false,
   aimPitch: 0, // vertical look angle in radians (-0.55 .. +0.55)
   sensitivity: 1.0,
+  invertY: false,
+  damageFlashAt: -10,
   spreadBloom: 0,
   hitAt: -10,
   killAt: -10,

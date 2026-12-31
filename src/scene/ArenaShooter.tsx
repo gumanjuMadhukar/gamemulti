@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
+import { RemotePlayer } from '../net/multiplayer';
 import { ARENA_WEAPONS, arenaState, pushKillFeed, resetArenaWeapons, TeamId } from '../utils/arenaState';
 import { ride } from '../utils/rideState';
 
@@ -58,12 +59,16 @@ const INITIAL_BOTS: ArenaBot[] = [
 
 export function ArenaShooter({
   team,
+  remotePlayers,
   onKill,
-  onPlayerHit
+  onPlayerHit,
+  onRemoteHit
 }: {
   team: TeamId;
+  remotePlayers: Map<string, RemotePlayer>;
   onKill: (rewardNpr: number, rewardXp: number, weapon: string) => void;
   onPlayerHit: (dmg: number, attacker: string) => void;
+  onRemoteHit?: (targetId: string, kind: 'punch' | 'kick') => void;
 }) {
   const { camera } = useThree();
   const botsRef = useRef<ArenaBot[]>(INITIAL_BOTS.map((b) => ({ ...b })));
@@ -135,7 +140,29 @@ export function ArenaShooter({
       const end = origin.clone().addScaledVector(dir, 75);
       let bestT = 75;
       let hitBot: ArenaBot | null = null;
+      let hitRemote: RemotePlayer | null = null;
       let isHeadshot = false;
+
+      // Also raycast against REAL multiplayer players in the same room!
+      for (const rp of remotePlayers.values()) {
+        const bodyCenter = new THREE.Vector3(rp.x, rp.y + 0.35, rp.z);
+        const headCenter = new THREE.Vector3(rp.x, rp.y + 1.15, rp.z);
+        const projH = headCenter.clone().sub(origin).dot(dir);
+        if (projH > 0 && projH < bestT && origin.clone().addScaledVector(dir, projH).distanceTo(headCenter) < 0.38) {
+          bestT = projH;
+          hitRemote = rp;
+          hitBot = null;
+          isHeadshot = true;
+          continue;
+        }
+        const projB = bodyCenter.clone().sub(origin).dot(dir);
+        if (projB > 0 && projB < bestT && origin.clone().addScaledVector(dir, projB).distanceTo(bodyCenter) < 0.72) {
+          bestT = projB;
+          hitRemote = rp;
+          hitBot = null;
+          isHeadshot = false;
+        }
+      }
 
       for (const bot of botsRef.current) {
         if (bot.respawnTimer > 0) continue;
@@ -162,7 +189,19 @@ export function ArenaShooter({
         }
       }
 
-      if (hitBot) {
+      if (hitRemote) {
+        hitAny = true;
+        end.copy(origin).addScaledVector(dir, bestT);
+        sparksRef.current.push({
+          id: ++seq.current,
+          pos: end.clone(),
+          born: now,
+          color: isHeadshot ? '#ff3333' : '#fde047'
+        });
+        pushKillFeed(`You ${isHeadshot ? '★ HS' : '▸'} ${hitRemote.name} (${w.label})`, arenaState.team);
+        onRemoteHit?.(hitRemote.id, isHeadshot ? 'kick' : 'punch');
+        if (isHeadshot) onKill(40, 20, `${w.label} HIT ${hitRemote.name}`);
+      } else if (hitBot) {
         hitAny = true;
         end.copy(origin).addScaledVector(dir, bestT);
         const dmg = Math.round(w.damage * (isHeadshot ? 1.85 : 1));
@@ -313,6 +352,7 @@ export function ArenaShooter({
               color: b.team === 'bravo' ? '#60a5fa' : '#f87171'
             });
             if (Math.random() < 0.36) {
+              arenaState.damageFlashAt = now;
               onPlayerHit(6 + Math.floor(Math.random() * 6), b.name);
             }
           }

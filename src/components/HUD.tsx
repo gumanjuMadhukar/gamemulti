@@ -225,6 +225,7 @@ export function HUD({
   const nowSec = performance.now() / 1000;
   const hitFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.hitAt < 0.16;
   const killFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.killAt < 0.28;
+  const dmgFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.damageFlashAt < 0.3;
   const spreadPx = state.gameMode === 'Battle Arena' ? (arenaState.ads ? 4 : 10 + arenaState.spreadBloom * 220) : 10;
   const target = LANDMARKS.find((l) => l.id === state.targetId) || LANDMARKS[1];
   const city = CITY_LIST.find((c) => c.id === state.cityId)!;
@@ -241,6 +242,10 @@ export function HUD({
     <div className="hud">
       {state.gameMode === 'Battle Arena' && (
         <>
+          {dmgFlash && <div className="dmg-vignette" aria-hidden="true" />}
+          {!arenaState.pointerLocked && (
+            <div className="aim-pill">Click screen to lock 1:1 mouse aim · Tab toggle</div>
+          )}
           {/* Dynamic PUBG-style crosshair with hit-marker flash */}
           <div className={`crosshair ${arenaState.ads ? 'ads' : ''} ${hitFlash ? 'hit' : ''}`} style={{ ['--gap' as string]: `${spreadPx}px` }} aria-hidden="true">
             <i /><i /><i /><i />
@@ -361,6 +366,26 @@ export function HUD({
           <Segment label="Time of day" value={state.timeMode} onPick={onTimeChange} items={TIME_ORDER.map((id) => ({ id, label: TIME_PRESETS[id].label.replace(' Hour', '') }))} />
           <Segment label="Weather" value={state.weatherMode} onPick={onWeatherChange} items={[{ id: 'clear', label: 'Clear' }, { id: 'rain', label: 'Rain' }, { id: 'mist', label: 'Mist' }]} />
           <Segment label="Graphics" value={quality} onPick={onQuality} items={(Object.keys(QUALITY) as QualityLevel[]).map((id) => ({ id, label: QUALITY[id].label }))} />
+          <div className="field">
+            <h4>Mouse Aim Sensitivity</h4>
+            <input
+              type="range"
+              min={0.4}
+              max={2.4}
+              step={0.1}
+              defaultValue={arenaState.sensitivity}
+              onChange={(e) => { arenaState.sensitivity = Number(e.target.value); }}
+              style={{ width: '100%' }}
+            />
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#cbd5e1', marginTop: 6 }}>
+              <input
+                type="checkbox"
+                defaultChecked={arenaState.invertY}
+                onChange={(e) => { arenaState.invertY = e.target.checked; }}
+              />
+              Invert Vertical Mouse Look (Y-Axis)
+            </label>
+          </div>
           <div className="field">
             <h4>More controls</h4>
             <dl className="controls">

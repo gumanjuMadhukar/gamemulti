@@ -381,11 +381,17 @@ export const PlayerBike = memo(function PlayerBike({
     };
     // Key-up events never arrive once the window has lost focus
     const releaseAll = () => { keys.current = {}; };
+    const lastMouseY = { current: 0 };
+    let hasHoverPos = false;
     const onMouseDown = (e: MouseEvent) => {
       if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
+      if (arenaState.active && e.button === 0 && !document.pointerLockElement) {
+        (e.target as HTMLCanvasElement).requestPointerLock?.();
+      }
       if (e.button === 0) {
         dragging.current = true;
         lastMouseX.current = e.clientX;
+        lastMouseY.current = e.clientY;
       } else if (e.button === 2) {
         if (arenaState.active) return; // Right-click is ADS zoom in Battle Arena
         attackRef.current = 'kick';
@@ -404,17 +410,44 @@ export const PlayerBike = memo(function PlayerBike({
       }
     };
     const onMouseMove = (e: MouseEvent) => {
+      const ySign = arenaState.invertY ? 1 : -1;
+      const sens = 0.0028 * arenaState.sensitivity * (arenaState.ads ? 0.55 : 1);
       if (document.pointerLockElement) {
-        const sens = 0.0026 * arenaState.sensitivity * (arenaState.ads ? 0.55 : 1);
+        arenaState.pointerLocked = true;
         yaw.current -= e.movementX * sens;
-        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch - e.movementY * sens, -0.55, 0.55);
+        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + e.movementY * sens * ySign, -0.58, 0.58);
+        return;
+      }
+      arenaState.pointerLocked = false;
+      // Smooth direct hover-look in Battle Arena even without pointer lock
+      if (arenaState.active && activeRef.current) {
+        if (!hasHoverPos) {
+          hasHoverPos = true;
+          lastMouseX.current = e.clientX;
+          lastMouseY.current = e.clientY;
+          return;
+        }
+        const dx = e.clientX - lastMouseX.current;
+        const dy = e.clientY - lastMouseY.current;
+        lastMouseX.current = e.clientX;
+        lastMouseY.current = e.clientY;
+        yaw.current -= dx * sens * 0.9;
+        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + dy * sens * 0.85 * ySign, -0.58, 0.58);
         return;
       }
       if (!dragging.current) return;
       const dx = e.clientX - lastMouseX.current;
+      const dy = e.clientY - lastMouseY.current;
       lastMouseX.current = e.clientX;
+      lastMouseY.current = e.clientY;
       camOrbitYaw.current -= dx * 0.006;
+      arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + dy * 0.003 * ySign, -0.35, 0.45);
     };
+    const onPointerLockChange = () => {
+      arenaState.pointerLocked = !!document.pointerLockElement;
+      hasHoverPos = false;
+    };
+    document.addEventListener('pointerlockchange', onPointerLockChange);
     const onMouseUp = () => {
       dragging.current = false;
     };
@@ -439,6 +472,7 @@ export const PlayerBike = memo(function PlayerBike({
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('contextmenu', onContext);
     return () => {
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('yatra:teleport', onTeleport);
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
@@ -751,10 +785,10 @@ export const PlayerBike = memo(function PlayerBike({
         desired.y = Math.min(desired.y, ceilY);
       }
       camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
-      const pitchOffset = arenaState.active ? Math.sin(arenaState.aimPitch) * 10 : 0;
+      const pitchOffset = Math.sin(arenaState.aimPitch) * (arenaState.active ? 10 : 5.5);
       const targetLook = arenaState.active
         ? new THREE.Vector3(px - Math.sin(viewYaw) * 12, py + 0.85 + pitchOffset, pz - Math.cos(viewYaw) * 12)
-        : new THREE.Vector3(px, py + (wasInside ? 0.48 : 0.62), pz);
+        : new THREE.Vector3(px, py + (wasInside ? 0.48 : 0.62) + pitchOffset * 0.25, pz);
       camLookAt.current.lerp(targetLook, 1 - Math.exp(-12 * dt));
       camera.lookAt(camLookAt.current);
     }

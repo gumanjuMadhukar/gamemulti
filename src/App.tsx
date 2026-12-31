@@ -640,6 +640,7 @@ export default function App() {
         {hud.gameMode === 'Battle Arena' && (
           <ArenaShooter
             team={arenaTeam}
+            remotePlayers={remotePlayers}
             onKill={(nprReward, xpReward, weapon) => {
               setHud((p) => {
                 const nextXp = p.xp + xpReward;
@@ -653,6 +654,7 @@ export default function App() {
                 };
               });
             }}
+            onRemoteHit={(_targetId, kind) => mpRef.current?.sendAction(kind)}
             onPlayerHit={(dmg, attacker) => {
               setHud((p) => {
                 const nextHp = p.hp - dmg;
