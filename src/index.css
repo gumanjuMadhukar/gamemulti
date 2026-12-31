@@ -791,6 +791,76 @@ kbd {
 .respawn-overlay h2 { font-size: 46px; font-weight: 900; letter-spacing: 0.14em; color: #fff; text-shadow: 0 4px 18px #000; }
 .respawn-overlay p { font-size: 18px; color: #fde047; margin-top: 6px; }
 
+/* Standalone 4v4 TDM Waiting Room / Queue Lobby */
+.tdm-lobby {
+  position: fixed; inset: 0; z-index: 190;
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  background: radial-gradient(circle at center, rgba(17, 24, 39, 0.72), rgba(7, 10, 14, 0.94));
+  backdrop-filter: blur(10px);
+}
+.tdm-card {
+  width: min(860px, 100%); padding: 24px 26px; border-radius: 16px;
+  background: rgba(15, 20, 26, 0.95); border: 1px solid rgba(255,255,255,0.16);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.7);
+}
+.tdm-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+.tdm-badge {
+  display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: 0.14em;
+  color: #fde047; background: rgba(234,179,8,0.18); padding: 3px 9px; border-radius: 999px;
+}
+.tdm-head h2 { font-size: 28px; color: #fff; margin: 4px 0; }
+.tdm-head small { color: #cbd5e1; font-size: 12px; }
+.tdm-exit {
+  padding: 7px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2);
+  background: rgba(255,255,255,0.08); color: #fff; font-size: 12px; cursor: pointer;
+}
+.tdm-teams { display: grid; grid-template-columns: 1fr auto 1fr; gap: 14px; align-items: center; margin-bottom: 16px; }
+@media (max-width: 680px) { .tdm-teams { grid-template-columns: 1fr; } .tdm-vs { display: none; } }
+.tdm-team {
+  padding: 12px; border-radius: 12px; background: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.12);
+}
+.tdm-team.alpha.mine { border: 2px solid #ef4444; }
+.tdm-team.bravo.mine { border: 2px solid #3b82f6; }
+.tdm-team-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.tdm-team.alpha b { color: #f87171; font-size: 12px; }
+.tdm-team.bravo b { color: #60a5fa; font-size: 12px; }
+.tdm-team-head button {
+  padding: 4px 10px; border-radius: 6px; border: 0; font-size: 11px; font-weight: 700;
+  background: rgba(255,255,255,0.14); color: #fff; cursor: pointer;
+}
+.tdm-slot {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 7px 10px; margin-bottom: 5px; border-radius: 7px;
+  background: rgba(0,0,0,0.32); font-size: 12px; color: #e2e8f0;
+}
+.tdm-slot.you { background: rgba(253, 224, 71, 0.16); color: #fff; font-weight: 700; }
+.tdm-slot em { font-style: normal; font-size: 10px; color: #94a3b8; }
+.tdm-slot em.ok { color: #4ade80; font-weight: 700; }
+.tdm-vs { text-align: center; }
+.tdm-vs strong { display: block; font-size: 26px; color: #fde047; }
+.tdm-vs small { color: #94a3b8; font-size: 11px; }
+.tdm-loadout { margin-bottom: 16px; }
+.tdm-loadout small { display: block; font-size: 11px; color: #94a3b8; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.08em; }
+.tdm-weapons { display: flex; flex-wrap: wrap; gap: 8px; }
+.tdm-weapons button {
+  padding: 8px 13px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.16);
+  background: rgba(255,255,255,0.06); color: #e2e8f0; font-size: 12px; cursor: pointer;
+}
+.tdm-weapons button.active { background: #ff7a3c; color: #111; border-color: #ff7a3c; font-weight: 700; }
+.tdm-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.tdm-status { font-size: 13px; color: #cbd5e1; }
+.tdm-status b { color: #fde047; }
+.tdm-start {
+  padding: 12px 24px; border: 0; border-radius: 10px;
+  background: linear-gradient(90deg, #f97316, #dc2626); color: #fff;
+  font-size: 14px; font-weight: 800; letter-spacing: 0.06em; cursor: pointer;
+}
+.tdm-cancel {
+  padding: 11px 22px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.28);
+  background: rgba(255,255,255,0.1); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+
 /* Phone held sideways: keep the road clear */
 @media (max-height: 480px) {
   .rider { top: 62px; }

@@ -10,6 +10,7 @@ import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, Remote
 import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { ArenaShooter } from './scene/ArenaShooter';
+import { ArenaLobby } from './components/ArenaLobby';
 import { HelicopterMode } from './scene/HelicopterMode';
 import { arenaState, TeamId } from './utils/arenaState';
 import { OSMWorld } from './scene/OSMWorld';
@@ -72,6 +73,7 @@ export default function App() {
   const [respawnKey, setRespawnKey] = useState(0);
   const [riderColor, setRiderColor] = useState('#7f1d1d');
   const [arenaTeam, setArenaTeam] = useState<TeamId>('alpha');
+  const [arenaStarted, setArenaStarted] = useState(false);
   const focusRef = useRef({ x: 0, z: 8 });
   const [joined, setJoined] = useState(false);
   const [mpOnline, setMpOnline] = useState(false);
@@ -282,6 +284,7 @@ export default function App() {
       const allowedModes: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena', 'Helicopter'];
       if (opts.mode && allowedModes.includes(opts.mode as GameMode)) {
         setHud((p) => ({ ...p, gameMode: opts.mode as GameMode, raceTimer: 0, checkpointIdx: 0 }));
+        setArenaStarted(false);
       }
       mpRef.current?.disconnect();
       const client = new MultiplayerClient(
@@ -513,6 +516,7 @@ export default function App() {
 
   const handleSelectMode = useCallback((gameMode: GameMode) => {
     setHud((p) => ({ ...p, gameMode, raceTimer: 0, checkpointIdx: 0 }));
+    if (gameMode === 'Battle Arena') setArenaStarted(false);
     if (gameMode === 'Collect & Earn') setCoins(makeCoins());
     showToast(`Mode: ${gameMode}`);
   }, [showToast]);
@@ -591,16 +595,18 @@ export default function App() {
         <Atmosphere timeMode={hud.timeMode} weatherMode={hud.weatherMode} quality={q} focus={focusRef} />
 
         <Physics gravity={[0, -9.81, 0]}>
-          <OSMWorld
-            cityId={hud.cityId}
-            homeState={homeState}
-            shakingHands={hud.shakingHands}
-            quality={q}
-            night={NIGHT_GLOW[hud.timeMode]}
-            wet={hud.weatherMode === 'rain'}
-            onLoaded={handleOsmLoaded}
-            onFailed={handleMapFailed}
-          />
+          {hud.gameMode !== 'Battle Arena' && (
+            <OSMWorld
+              cityId={hud.cityId}
+              homeState={homeState}
+              shakingHands={hud.shakingHands}
+              quality={q}
+              night={NIGHT_GLOW[hud.timeMode]}
+              wet={hud.weatherMode === 'rain'}
+              onLoaded={handleOsmLoaded}
+              onFailed={handleMapFailed}
+            />
+          )}
           <PlayerBike
             active={joined}
             color={riderColor}
@@ -637,7 +643,7 @@ export default function App() {
           checkpoints={checkpoints}
           checkpointIdx={hud.checkpointIdx}
         />
-        {hud.gameMode === 'Battle Arena' && (
+        {hud.gameMode === 'Battle Arena' && arenaStarted && (
           <ArenaShooter
             team={arenaTeam}
             remotePlayers={remotePlayers}
@@ -693,6 +699,21 @@ export default function App() {
 
       {!joined ? (
         <LoginOverlay initialError={lobbyError} initialCity={hud.cityId} onJoin={handleJoin} />
+      ) : hud.gameMode === 'Battle Arena' && !arenaStarted ? (
+        <ArenaLobby
+          playerName={roomInfo?.players.find((p) => p.id === myId)?.name || 'Aarav'}
+          team={arenaTeam}
+          remotePlayers={remotePlayers}
+          onPickTeam={(t) => {
+            setArenaTeam(t);
+            setRiderColor(t === 'alpha' ? '#991b1b' : t === 'bravo' ? '#1d4ed8' : '#7f1d1d');
+          }}
+          onStart={() => {
+            setArenaStarted(true);
+            window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: 0, z: 14 } }));
+          }}
+          onExit={() => handleSelectMode('Free Ride')}
+        />
       ) : (
         <>
           <HUD
