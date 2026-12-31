@@ -9,6 +9,8 @@ import { FUEL_PRICE, LANDMARKS } from './data/kathmandu';
 import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
 import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
+import { ArenaShooter } from './scene/ArenaShooter';
+import { HelicopterMode } from './scene/HelicopterMode';
 import { OSMWorld } from './scene/OSMWorld';
 import { tryCityInteract } from './scene/CityServices';
 import { isTyping, PlayerBike } from './scene/PlayerBike';
@@ -624,6 +626,24 @@ export default function App() {
           checkpoints={checkpoints}
           checkpointIdx={hud.checkpointIdx}
         />
+        {hud.gameMode === 'Battle Arena' && (
+          <ArenaShooter
+            onKill={(nprReward, xpReward, weapon) => {
+              setHud((p) => {
+                const nextXp = p.xp + xpReward;
+                return {
+                  ...p,
+                  npr: p.npr + nprReward,
+                  xp: nextXp,
+                  level: Math.floor(nextXp / 200) + 1,
+                  wins: p.wins + 1,
+                  toast: `Eliminated with ${weapon}! +NPR ${nprReward} · +${xpReward} XP`
+                };
+              });
+            }}
+          />
+        )}
+        {hud.gameMode === 'Helicopter' && <HelicopterMode />}
 
         {joined && <Waypoint x={targetLm.x} z={targetLm.z + (targetLm.id === 'home' ? 1.6 : 0)} radius={1.3} color="#ff7a3c" />}
 

@@ -281,6 +281,13 @@ export const PlayerBike = memo(function PlayerBike({
       if (k === 'w' || k === 's' || k === 'e') {
         if (sitting.current) sitting.current = false;
       }
+      if (k === 'tab') {
+        e.preventDefault();
+        const canvas = document.querySelector('canvas');
+        if (document.pointerLockElement) document.exitPointerLock();
+        else canvas?.requestPointerLock?.();
+        return;
+      }
       if (k === 'f') {
         const hit = getNearestInteract(pos.current.x, floorY.current, pos.current.z, homeRef.current);
         if (hit.id === 'refuel') {
@@ -395,6 +402,10 @@ export const PlayerBike = memo(function PlayerBike({
       }
     };
     const onMouseMove = (e: MouseEvent) => {
+      if (document.pointerLockElement) {
+        yaw.current -= e.movementX * 0.0028;
+        return;
+      }
       if (!dragging.current) return;
       const dx = e.clientX - lastMouseX.current;
       lastMouseX.current = e.clientX;

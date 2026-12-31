@@ -14,7 +14,8 @@ const MODES: { id: GameMode; about: string }[] = [
   { id: 'Free Ride', about: 'Explore the city at your own pace' },
   { id: 'Checkpoint Race', about: 'Six gates against the clock' },
   { id: 'Collect & Earn', about: 'Find brass mohars for NPR' },
-  { id: 'Battle Arena', about: 'Punch and kick inside the ring' }
+  { id: 'Battle Arena', about: 'PUBG-style shooting & combat' },
+  { id: 'Helicopter', about: 'Fly rescue chopper over Nepal' }
 ];
 const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
@@ -227,6 +228,14 @@ export function HUD({
 
   return (
     <div className="hud">
+      {state.gameMode === 'Battle Arena' && (
+        <div className="crosshair" aria-hidden="true">
+          <i /><i /><i /><i />
+        </div>
+      )}
+      {state.gameMode === 'Helicopter' && (
+        <div className="toast" role="status">Helicopter: W/S Move · A/D Turn · Space Ascend · Shift Descend</div>
+      )}
       <div className="pins-layer" aria-hidden="true">
         {pins.map((p) => (
           <div key={p.id} className={`lm-pin ${p.id === state.targetId ? 'target' : ''}`} style={{ transform: `translate(${p.sx}px, ${p.sy}px) translate(-50%, -100%)` }}>

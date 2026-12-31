@@ -548,6 +548,27 @@ kbd {
 }
 .gps-status { font-size: 11px; color: #93c5fd; }
 
+/* PUBG-style tactical crosshair for Battle Arena */
+.crosshair {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 25;
+}
+.crosshair i {
+  position: absolute;
+  background: #fde047;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+}
+.crosshair i:nth-child(1) { top: 0; left: 50%; width: 2px; height: 8px; transform: translateX(-50%); }
+.crosshair i:nth-child(2) { bottom: 0; left: 50%; width: 2px; height: 8px; transform: translateX(-50%); }
+.crosshair i:nth-child(3) { left: 0; top: 50%; width: 8px; height: 2px; transform: translateY(-50%); }
+.crosshair i:nth-child(4) { right: 0; top: 50%; width: 8px; height: 2px; transform: translateY(-50%); }
+
 /* Phone held sideways: keep the road clear */
 @media (max-height: 480px) {
   .rider { top: 62px; }

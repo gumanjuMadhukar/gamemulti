@@ -3,7 +3,7 @@ import { CityId } from './data/cities';
 export type TimeMode = 'morning' | 'golden' | 'dusk' | 'night';
 export type WeatherMode = 'clear' | 'rain' | 'mist';
 export type CameraMode = 'chase' | 'close' | 'fpv';
-export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena';
+export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena' | 'Helicopter';
 
 export interface RoadSeg {
   x: number;
