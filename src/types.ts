@@ -1,9 +1,22 @@
 import { CityId } from './data/cities';
 
-export type TimeMode = 'morning' | 'golden' | 'dusk' | 'night';
+export type TimeMode = 'morning' | 'golden' | 'dusk' | 'night' | 'vice';
 export type WeatherMode = 'clear' | 'rain' | 'mist';
 export type CameraMode = 'chase' | 'close' | 'fpv';
-export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena' | 'Helicopter';
+export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena' | 'Vice City' | 'Helicopter';
+
+export type MatchMode = 'classic' | 'ranked' | 'arcade';
+export type TeamSize = 'solo' | 'duo' | 'squad';
+export type FireMode = 'auto' | 'semi';
+export type SurfaceType = 'concrete' | 'wood' | 'metal' | 'dirt' | 'player';
+export type StanceMode = 'stand' | 'crouch' | 'prone';
+export type BrPhase = 'staging' | 'plane' | 'parachute' | 'combat' | 'ended';
+export type InventoryCategory = 'outfit' | 'helmet' | 'backpack' | 'weapon_skin' | 'vehicle' | 'property' | 'battle_pass' | 'emote';
+export type UserRole = 'player' | 'moderator' | 'admin';
+export type BanStatus = 'active' | 'muted' | 'temp_ban' | 'perm_ban';
+export type ReleaseStatus = 'live' | 'beta' | 'maintenance' | 'disabled';
+export type FlagshipMode = 'pubg' | 'csgo' | 'vice' | 'race';
+export type BatteryPreset = 'battery' | 'balanced' | 'ultra';
 
 export interface RoadSeg {
   x: number;
@@ -89,6 +102,8 @@ export interface HudState {
   xp: number;
   level: number;
   hp: number;
+  armor: number;
+  wantedStars: number;
   chiyaCount: number;
   momoCount: number;
   coinsCollected: number;
@@ -101,4 +116,187 @@ export interface HudState {
   shakingHands: boolean;
   attacking: '' | 'punch' | 'kick';
   micActive: boolean;
+}
+
+/* ===== Cloud Profile, Inventory, Settings & Match History ===== */
+
+export interface Keybinds {
+  moveForward: string;
+  moveBack: string;
+  moveLeft: string;
+  moveRight: string;
+  sprint: string;
+  jump: string;
+  crouch: string;
+  prone: string;
+  leanLeft: string;
+  leanRight: string;
+  freeLook: string;
+  reload: string;
+  fireMode: string;
+  interact: string;
+}
+
+export interface UserSettings {
+  quality: 'low' | 'medium' | 'high';
+  renderScale: number;
+  shadows: boolean;
+  fpsCap: number;
+  masterVol: number;
+  sfxVol: number;
+  radioVol: number;
+  crosshairColor: string;
+  crosshairSize: number;
+  crosshairGap: number;
+  crosshairDot: boolean;
+  sensitivity: number;
+  scope2xSens: number;
+  scope4xSens: number;
+  scope8xSens: number;
+  invertY: boolean;
+  keybinds: Keybinds;
+}
+
+export interface EquippedLoadout {
+  outfitId: string;
+  helmetId: string;
+  backpackId: string;
+  weaponSkins: Record<'pistol' | 'rifle' | 'shotgun' | 'sniper' | 'knife', string>;
+}
+
+export interface InventoryItemRef {
+  itemId: string;
+  category: InventoryCategory;
+}
+
+export interface MatchHistoryRow {
+  id: number;
+  mode: MatchMode;
+  map_id: string;
+  team_size: TeamSize;
+  placement: number;
+  total_players: number;
+  kills: number;
+  headshots: number;
+  damage: number;
+  survival_sec: number;
+  rp_delta: number;
+  xp_earned: number;
+  bp_earned: number;
+  played_at: string;
+}
+
+export interface PlayerProfile {
+  id: number;
+  email: string;
+  username: string;
+  role?: UserRole;
+  banStatus?: BanStatus;
+  avatarId: string;
+  level: number;
+  xp: number;
+  rankTier: string;
+  rankPoints: number;
+  seasonId: string;
+  currencies: { bp: number; uc: number; silver: number };
+  stats: { matches: number; wins: number; kills: number; damage: number };
+  ownedInventory: InventoryItemRef[];
+  equippedLoadout: EquippedLoadout;
+  claimedRewards: string[];
+  userSettings: UserSettings;
+  matchHistory: MatchHistoryRow[];
+  isGuest?: boolean;
+}
+
+export interface ManifestChunk {
+  id: string;
+  name: string;
+  mode: MatchMode;
+  url: string;
+  version: string;
+  required: boolean;
+  description: string;
+  sizeBytes: number;
+  hash: string;
+  available: boolean;
+}
+
+export interface DownloadProgress {
+  id: string;
+  status: 'idle' | 'downloading' | 'cached' | 'error';
+  loaded: number;
+  total: number;
+  pct: number;
+  speedMbps: number;
+  error?: string;
+}
+
+export interface DeathBoxItem {
+  id: string;
+  kind: 'weapon' | 'ammo' | 'medkit' | 'grenade' | 'flashbang' | 'armor';
+  label: string;
+  qty: number;
+  weaponIdx?: number;
+}
+
+export interface DeathBoxData {
+  id: number;
+  ownerName: string;
+  x: number;
+  z: number;
+  items: DeathBoxItem[];
+  createdAt: number;
+}
+
+export interface GameReleaseConfig {
+  id: string;
+  label: string;
+  status: ReleaseStatus;
+  version: string;
+  xp_multiplier: number;
+  bp_multiplier: number;
+  banner_message: string;
+  force_update: number;
+}
+
+export interface StoreItemDef {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary';
+  price_bp: number;
+  price_uc: number;
+  discount_pct: number;
+  color_hex: string;
+  accent_hex: string;
+  description: string;
+  active?: number;
+}
+
+export interface LeaderboardRow {
+  username: string;
+  level: number;
+  rank_tier: string;
+  rank_points: number;
+  total_wins: number;
+  total_kills: number;
+  total_damage: number;
+}
+
+export interface PostMatchSummary {
+  mode: MatchMode;
+  mapId: string;
+  teamSize: TeamSize;
+  placement: number;
+  totalPlayers: number;
+  kills: number;
+  headshots: number;
+  damage: number;
+  survivalSec: number;
+  rpDelta: number;
+  xpEarned: number;
+  bpEarned: number;
+  rankTier: string;
+  rankPoints: number;
+  syncedToCloud: boolean;
 }

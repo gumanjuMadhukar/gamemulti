@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Component, ErrorInfo, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Physics } from '@react-three/rapier';
-import { EffectComposer, Bloom, BrightnessContrast, HueSaturation, N8AO, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing';
-import { ToneMappingMode } from 'postprocessing';
+import { EffectComposer, Bloom, BrightnessContrast, ChromaticAberration, HueSaturation, N8AO, Noise, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { BlendFunction, ToneMappingMode } from 'postprocessing';
+import * as THREE from 'three';
+import { radioEngine } from './audio/radioEngine';
 import { soundEngine } from './audio/soundEngine';
+import { BATTLE_MAP_THEMES, BattleMapId } from './data/battleMaps';
 import { CityId, NEPAL_CITIES } from './data/cities';
 import { FUEL_PRICE, LANDMARKS } from './data/kathmandu';
 import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
@@ -11,8 +14,21 @@ import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { ArenaShooter } from './scene/ArenaShooter';
 import { ArenaLobby } from './components/ArenaLobby';
+import { ArenaBuyMenu } from './components/ArenaBuyMenu';
+import { BootScreen } from './components/BootScreen';
+import { MissionBoard } from './components/MissionBoard';
+import { SettingsModal } from './components/SettingsModal';
+import { StoreModal } from './components/StoreModal';
+import { AdminPortal } from './admin/AdminPortal';
+import { RenderPipeline } from './scene/RenderPipeline';
+import { RaceMode } from './scene/modes/RaceMode';
+import { claimSeasonReward, createGuestProfile, purchaseCosmetic, restoreSession, submitMatchResult, syncLoadout, syncSettings } from './net/apiClient';
+import { COSMETIC_CATALOG } from './utils/ranks';
+import { gameModeManager } from './utils/gameModeManager';
+import { ViceCityWorld } from './scene/ViceCityWorld';
 import { HelicopterMode } from './scene/HelicopterMode';
-import { arenaState, TeamId } from './utils/arenaState';
+import { arenaState, resetArenaMatch, TeamId } from './utils/arenaState';
+import { addWantedHeat, clearViceMission, viceState } from './utils/viceState';
 import { OSMWorld } from './scene/OSMWorld';
 import { tryCityInteract } from './scene/CityServices';
 import { isTyping, PlayerBike } from './scene/PlayerBike';
@@ -26,13 +42,39 @@ import { initialQuality, QUALITY, QualityLevel, saveQuality } from './utils/qual
 import { TANK_LITRES } from './utils/bikeSim';
 import { ride } from './utils/rideState';
 import { loadProgress, saveProgress } from './utils/storage';
-import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from './types';
+import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, PlayerProfile, PostMatchSummary, RoadSeg, TimeMode, WeatherMode } from './types';
 
-const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night'];
+const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night', 'vice'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
 const CAM_ORDER: CameraMode[] = ['chase', 'close', 'fpv'];
 
-const NIGHT_GLOW: Record<TimeMode, number> = { morning: 0, golden: 0, dusk: 0.45, night: 0.7 };
+const NIGHT_GLOW: Record<TimeMode, number> = { morning: 0, golden: 0, dusk: 0.45, night: 0.7, vice: 0.52 };
+
+class CanvasErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(err: Error) {
+    return { error: err?.message || '3D scene failed to initialize.' };
+  }
+  componentDidCatch(err: Error, info: ErrorInfo) {
+    console.error('Empire Rule 3D Canvas error:', err, info);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ position: 'fixed', inset: 0, display: 'grid', placeItems: 'center', background: '#0f172a', color: '#f8fafc', padding: 24, textAlign: 'center', zIndex: 9999 }}>
+          <div style={{ maxWidth: 460 }}>
+            <h2 style={{ marginBottom: 8 }}>3D Engine Error</h2>
+            <p style={{ color: '#cbd5e1', marginBottom: 16 }}>{this.state.error}</p>
+            <button type="button" onClick={() => window.location.reload()} style={{ padding: '10px 18px', borderRadius: 8, border: 0, background: '#ea580c', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+              Reload App
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function makeCoins(): Collectible[] {
   return Array.from({ length: 14 }, (_, i) => ({
@@ -65,6 +107,14 @@ export default function App() {
   const [quality, setQuality] = useState<QualityLevel>(initialQuality);
   const [menuOpen, setMenuOpen] = useState(false);
   const [garageOpen, setGarageOpen] = useState(false);
+  const [missionBoardOpen, setMissionBoardOpen] = useState(false);
+  const [buyMenuOpen, setBuyMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [storeOpen, setStoreOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(() => typeof window !== 'undefined' && window.location.pathname.startsWith('/admin'));
+  const [bootDone, setBootDone] = useState(false);
+  const [profile, setProfile] = useState<PlayerProfile>(() => createGuestProfile());
+  const [postMatch, setPostMatch] = useState<PostMatchSummary | null>(null);
   const [upgrades, setUpgrades] = useState<GarageUpgrades>({
     engineLevel: initialSave.engineLevel,
     gripLevel: initialSave.gripLevel,
@@ -74,6 +124,7 @@ export default function App() {
   const [riderColor, setRiderColor] = useState('#7f1d1d');
   const [arenaTeam, setArenaTeam] = useState<TeamId>('alpha');
   const [arenaStarted, setArenaStarted] = useState(false);
+  const [activeMapId, setActiveMapId] = useState<BattleMapId>('kathmandu');
   const focusRef = useRef({ x: 0, z: 8 });
   const [joined, setJoined] = useState(false);
   const [mpOnline, setMpOnline] = useState(false);
@@ -126,6 +177,8 @@ export default function App() {
     xp: initialSave.xp,
     level: initialSave.level,
     hp: 100,
+    armor: 50,
+    wantedStars: 0,
     chiyaCount: initialSave.chiyaCount,
     momoCount: initialSave.momoCount,
     coinsCollected: initialSave.coinsCollected,
@@ -142,7 +195,37 @@ export default function App() {
 
   const hudRef = useRef(hud);
   hudRef.current = hud;
-  useEffect(() => { ride.bike.fuel = initialSave.fuel; }, [initialSave]);
+  useEffect(() => {
+    ride.bike.fuel = initialSave.fuel;
+    for (const id of initialSave.completedMissions || []) viceState.completedIds.add(id);
+    restoreSession().then((p) => { if (p) setProfile(p); });
+  }, [initialSave]);
+
+  // Apply equipped weapon skin & sensitivity settings dynamically
+  useEffect(() => {
+    const skin = COSMETIC_CATALOG.find((c) => c.id === profile.equippedLoadout.weaponSkins.rifle);
+    if (skin) {
+      arenaState.skinColor = skin.color;
+      arenaState.skinAccent = skin.accent;
+    }
+    const outfit = COSMETIC_CATALOG.find((c) => c.id === profile.equippedLoadout.outfitId);
+    if (outfit) setRiderColor(outfit.color);
+    arenaState.sensitivity = profile.userSettings.sensitivity;
+    arenaState.invertY = profile.userSettings.invertY;
+  }, [profile]);
+
+  // Keep HUD armor / wantedStars / buyMenu synced cleanly
+  useEffect(() => {
+    if (!joined) return;
+    const id = setInterval(() => {
+      setHud((p) => {
+        if (p.armor === arenaState.armor && p.wantedStars === viceState.wantedStars) return p;
+        return { ...p, armor: arenaState.armor, wantedStars: viceState.wantedStars };
+      });
+      setBuyMenuOpen(arenaState.buyMenuOpen);
+    }, 120);
+    return () => clearInterval(id);
+  }, [joined]);
 
   // Auto-save progress to localStorage whenever progression changes
   useEffect(() => {
@@ -160,9 +243,11 @@ export default function App() {
       engineLevel: upgrades.engineLevel,
       gripLevel: upgrades.gripLevel,
       bikeColor: upgrades.bikeColor,
-      fuel: hud.fuel
+      fuel: hud.fuel,
+      completedMissions: Array.from(viceState.completedIds),
+      bestArenaKills: Math.max(initialSave.bestArenaKills || 0, arenaState.kills)
     });
-  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId, hud.fuel, upgrades.engineLevel, upgrades.gripLevel, upgrades.bikeColor]);
+  }, [hud.npr, hud.xp, hud.level, hud.chiyaCount, hud.momoCount, hud.coinsCollected, hud.missionsCompleted, hud.wins, hud.cityId, hud.fuel, upgrades.engineLevel, upgrades.gripLevel, upgrades.bikeColor, initialSave.bestArenaKills]);
 
   // Race timer tick
   useEffect(() => {
@@ -281,10 +366,21 @@ export default function App() {
         const nextCity = opts.city as CityId;
         setHud((p) => ({ ...p, cityId: nextCity, areaName: NEPAL_CITIES[nextCity].subtitle }));
       }
-      const allowedModes: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena', 'Helicopter'];
+      const allowedModes: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena', 'Vice City', 'Helicopter'];
       if (opts.mode && allowedModes.includes(opts.mode as GameMode)) {
-        setHud((p) => ({ ...p, gameMode: opts.mode as GameMode, raceTimer: 0, checkpointIdx: 0 }));
+        const picked = opts.mode as GameMode;
+        setHud((p) => ({
+          ...p,
+          gameMode: picked,
+          timeMode: picked === 'Vice City' ? 'vice' : picked === 'Battle Arena' ? 'morning' : p.timeMode,
+          raceTimer: 0,
+          checkpointIdx: 0
+        }));
         setArenaStarted(false);
+        if (picked === 'Vice City') {
+          radioEngine.setStation('vice86');
+          viceState.radioStation = 'vice86';
+        }
       }
       mpRef.current?.disconnect();
       const client = new MultiplayerClient(
@@ -439,20 +535,40 @@ export default function App() {
   }, []);
 
   const handleCrash = useCallback((damage: number, message: string, fine = 0) => {
+    if (hudRef.current.gameMode === 'Vice City' && /knocked someone|collided with traffic/i.test(message)) {
+      addWantedHeat(1, 1);
+      radioEngine.siren();
+    }
     setHud((p) => ({
       ...p,
       hp: Math.max(0, p.hp - damage),
       npr: Math.max(0, p.npr - fine),
+      wantedStars: viceState.wantedStars,
       toast: [message, damage && `-${damage} health`, fine && `NPR ${fine} compensation paid`].filter(Boolean).join(' · ')
     }));
   }, []);
 
-  // No health left: treated at hospital, then back at the start
+  // No health left: WASTED overlay in Vice City, treated at Bir Hospital, then back at the start
   useEffect(() => {
     if (hud.hp > 0) return;
+    if (hud.gameMode === 'Vice City' && !viceState.wastedActive) {
+      viceState.wastedActive = true;
+      viceState.wantedStars = 0;
+      viceState.heatSec = 0;
+      viceState.bustedMeter = 0;
+      clearViceMission();
+      radioEngine.missionFailed();
+      viceState.banner = { kind: 'wasted', title: 'WASTED', subtitle: 'Discharged from Bir Hospital', reward: 'Medical bill -NPR 150 · Heat Cleared', ts: performance.now() / 1000 };
+      window.setTimeout(() => {
+        viceState.wastedActive = false;
+        setRespawnKey((n) => n + 1);
+      }, 2800);
+      setHud((p) => ({ ...p, hp: 100, wantedStars: 0, npr: Math.max(0, p.npr - 150), toast: 'WASTED · Treated at Bir Hospital (-NPR 150)' }));
+      return;
+    }
     setRespawnKey((n) => n + 1);
     setHud((p) => ({ ...p, hp: 100, npr: Math.max(0, p.npr - 150), toast: 'Treated at Bir Hospital · NPR 150. Ride safely.' }));
-  }, [hud.hp]);
+  }, [hud.hp, hud.gameMode]);
 
   const handleRefuel = useCallback(() => {
     const { bike } = ride;
@@ -515,8 +631,31 @@ export default function App() {
   }, [showToast]);
 
   const handleSelectMode = useCallback((gameMode: GameMode) => {
-    setHud((p) => ({ ...p, gameMode, raceTimer: 0, checkpointIdx: 0 }));
-    if (gameMode === 'Battle Arena') setArenaStarted(false);
+    setHud((p) => ({
+      ...p,
+      gameMode,
+      timeMode: gameMode === 'Vice City' ? 'vice' : gameMode === 'Battle Arena' ? 'morning' : p.timeMode === 'vice' ? 'golden' : p.timeMode,
+      raceTimer: 0,
+      checkpointIdx: 0,
+      hp: 100
+    }));
+    setMissionBoardOpen(false);
+    viceState.missionBoardOpen = false;
+    if (gameMode === 'Battle Arena') {
+      resetArenaMatch();
+      setArenaStarted(false);
+      setBuyMenuOpen(false);
+    } else {
+      arenaState.buyMenuOpen = false;
+      setBuyMenuOpen(false);
+    }
+    if (gameMode === 'Vice City') {
+      radioEngine.setStation('vice86');
+      viceState.radioStation = 'vice86';
+    } else {
+      clearViceMission();
+      radioEngine.stopRadio();
+    }
     if (gameMode === 'Collect & Earn') setCoins(makeCoins());
     showToast(`Mode: ${gameMode}`);
   }, [showToast]);
@@ -526,12 +665,27 @@ export default function App() {
       if (!joined || isTyping(e)) return;
       const k = e.key.toLowerCase();
       if (k === 'm') setMenuOpen((v) => !v);
-      if (k === 'b') { setGarageOpen((v) => !v); setMenuOpen(false); setRoomOpen(false); }
-      if (k === 'escape') { setMenuOpen(false); setRoomOpen(false); setGarageOpen(false); }
-      if (k === 'c') setHud((p) => ({ ...p, cameraMode: CAM_ORDER[(CAM_ORDER.indexOf(p.cameraMode) + 1) % CAM_ORDER.length] }));
-      if (k === 't') setHud((p) => ({ ...p, timeMode: TIME_ORDER[(TIME_ORDER.indexOf(p.timeMode) + 1) % TIME_ORDER.length] }));
-      if (k === 'r') setHud((p) => ({ ...p, weatherMode: WEATHER_ORDER[(WEATHER_ORDER.indexOf(p.weatherMode) + 1) % WEATHER_ORDER.length] }));
-      if (k === 'l') setHud((p) => ({ ...p, headlightOn: !p.headlightOn }));
+      if (k === 'b' && hudRef.current.gameMode !== 'Battle Arena') { setGarageOpen((v) => !v); setMenuOpen(false); setRoomOpen(false); setMissionBoardOpen(false); }
+      if (k === 'q' && hudRef.current.gameMode === 'Vice City') {
+        setMissionBoardOpen((v) => {
+          const next = !v;
+          viceState.missionBoardOpen = next;
+          return next;
+        });
+        setMenuOpen(false); setGarageOpen(false); setRoomOpen(false);
+      }
+      if (k === 'y' && hudRef.current.gameMode === 'Vice City') {
+        const order: ('off' | 'vice86' | 'ktmfm' | 'chill')[] = ['off', 'vice86', 'ktmfm', 'chill'];
+        const nextSt = order[(order.indexOf(viceState.radioStation) + 1) % order.length];
+        viceState.radioStation = nextSt;
+        radioEngine.setStation(nextSt);
+        showToast(`Radio: ${nextSt === 'off' ? 'OFF' : nextSt === 'vice86' ? 'Vice Synth 86' : nextSt === 'ktmfm' ? 'Kathmandu FM' : 'Himalayan Chill'}`);
+      }
+      if (k === 'escape') { setMenuOpen(false); setRoomOpen(false); setGarageOpen(false); setMissionBoardOpen(false); viceState.missionBoardOpen = false; arenaState.buyMenuOpen = false; setBuyMenuOpen(false); }
+      if (k === 'c' && hudRef.current.gameMode !== 'Battle Arena') setHud((p) => ({ ...p, cameraMode: CAM_ORDER[(CAM_ORDER.indexOf(p.cameraMode) + 1) % CAM_ORDER.length] }));
+      if (k === 't' && hudRef.current.gameMode !== 'Battle Arena') setHud((p) => ({ ...p, timeMode: TIME_ORDER[(TIME_ORDER.indexOf(p.timeMode) + 1) % TIME_ORDER.length] }));
+      if (k === 'r' && hudRef.current.gameMode !== 'Battle Arena') setHud((p) => ({ ...p, weatherMode: WEATHER_ORDER[(WEATHER_ORDER.indexOf(p.weatherMode) + 1) % WEATHER_ORDER.length] }));
+      if (k === 'l' && hudRef.current.gameMode !== 'Battle Arena') setHud((p) => ({ ...p, headlightOn: !p.headlightOn }));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -568,14 +722,14 @@ export default function App() {
           });
         },
         (tx, tz) => {
-          window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: tx, z: tz } }));
+          window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: tx, z: tz } }));
         },
         (id) => setHud((p) => ({ ...p, targetId: id })),
         showToast
       );
     };
-    window.addEventListener('yatra:city-interact', onCity);
-    return () => window.removeEventListener('yatra:city-interact', onCity);
+    window.addEventListener('empire:city-interact', onCity);
+    return () => window.removeEventListener('empire:city-interact', onCity);
   }, [hud.npr, showToast]);
 
   useEffect(() => () => { mpRef.current?.disconnect(); }, []);
@@ -586,13 +740,21 @@ export default function App() {
 
   return (
     <>
+      <CanvasErrorBoundary>
       <Canvas
         shadows="soft"
         dpr={q.dpr}
-        camera={{ fov: 52, near: 0.15, far: 1500, position: [0, 3, 14] }}
-        gl={{ antialias: false, powerPreference: 'high-performance', toneMappingExposure: 1.55 }}
+        camera={{ fov: 56, near: 0.05, far: 1400, position: [0, 3, 14] }}
+        gl={{ antialias: false, powerPreference: 'high-performance', toneMappingExposure: 1.48 }}
       >
-        <Atmosphere timeMode={hud.timeMode} weatherMode={hud.weatherMode} quality={q} focus={focusRef} />
+        <RenderPipeline enabled={profile.userSettings.fpsCap >= 30} targetFps={profile.userSettings.fpsCap} batterySaver={quality === 'low'} />
+        <Atmosphere
+          timeMode={hud.timeMode}
+          weatherMode={hud.weatherMode}
+          quality={q}
+          focus={focusRef}
+          arenaTheme={hud.gameMode === 'Battle Arena' && arenaStarted ? BATTLE_MAP_THEMES[activeMapId] : null}
+        />
 
         <Physics gravity={[0, -9.81, 0]}>
           {hud.gameMode !== 'Battle Arena' && (
@@ -635,6 +797,86 @@ export default function App() {
             onToast={showToast}
           />
           <RemotePlayers players={remotePlayers} localX={hud.playerX} localZ={hud.playerZ} />
+          {hud.gameMode === 'Battle Arena' && arenaStarted && (
+            <ArenaShooter
+              key={activeMapId}
+              mapId={activeMapId}
+              team={arenaTeam}
+              remotePlayers={remotePlayers}
+              onKill={(nprReward, xpReward, weapon) => {
+                setHud((p) => {
+                  const nextXp = p.xp + xpReward;
+                  return {
+                    ...p,
+                    npr: p.npr + nprReward,
+                    xp: nextXp,
+                    level: Math.floor(nextXp / 200) + 1,
+                    wins: p.wins + 1,
+                    toast: `Eliminated with ${weapon}! +NPR ${nprReward} · +${xpReward} XP`
+                  };
+                });
+              }}
+              onRemoteHit={(_targetId, kind) => mpRef.current?.sendAction(kind)}
+              onPickup={(label) => {
+                setHud((p) => ({ ...p, hp: Math.min(100, p.hp + 25), armor: arenaState.armor, toast: label }));
+              }}
+              onHeal={(amt, label) => {
+                setHud((p) => ({ ...p, hp: Math.min(100, p.hp + amt), toast: label }));
+              }}
+              onMatchEnd={(placement) => {
+                if (document.pointerLockElement) document.exitPointerLock();
+                submitMatchResult(profile, {
+                  mode: gameModeManager.matchMode,
+                  mapId: gameModeManager.mapId,
+                  teamSize: gameModeManager.teamSize,
+                  placement,
+                  totalPlayers: gameModeManager.totalPlayers,
+                  kills: arenaState.kills,
+                  headshots: arenaState.headshots,
+                  damage: arenaState.damageDealt,
+                  survivalSec: Math.round(gameModeManager.elapsedSec)
+                }).then(({ profile: nextProf, summary }) => {
+                  setProfile(nextProf);
+                  setPostMatch(summary);
+                });
+              }}
+              onPlayerHit={(dmg, attacker) => {
+                setHud((p) => {
+                  if (arenaState.respawnLeftSec > 0) return p;
+                  const nextHp = p.hp - dmg;
+                  if (nextHp <= 0) {
+                    arenaState.deaths += 1;
+                    arenaState.streak = 0;
+                    if (gameModeManager.matchMode !== 'arcade') {
+                      // Classic / Ranked BR: elimination finishes match & logs RP to MySQL!
+                      if (document.pointerLockElement) document.exitPointerLock();
+                      const place = Math.max(2, gameModeManager.aliveCount);
+                      submitMatchResult(profile, {
+                        mode: gameModeManager.matchMode,
+                        mapId: gameModeManager.mapId,
+                        teamSize: gameModeManager.teamSize,
+                        placement: place,
+                        totalPlayers: gameModeManager.totalPlayers,
+                        kills: arenaState.kills,
+                        headshots: arenaState.headshots,
+                        damage: arenaState.damageDealt,
+                        survivalSec: Math.round(gameModeManager.elapsedSec)
+                      }).then(({ profile: nextProf, summary }) => {
+                        setProfile(nextProf);
+                        setPostMatch(summary);
+                      });
+                      return { ...p, hp: 100, toast: `Eliminated by ${attacker} (#${place})` };
+                    }
+                    arenaState.respawnLeftSec = 3.0;
+                    if (arenaTeam === 'alpha') arenaState.bravoScore += 1;
+                    if (arenaTeam === 'bravo') arenaState.alphaScore += 1;
+                    return { ...p, hp: 100, toast: `Eliminated by ${attacker}! Respawning in 3s...` };
+                  }
+                  return { ...p, hp: nextHp };
+                });
+              }}
+            />
+          )}
         </Physics>
 
         <RideEffects light={1 - NIGHT_GLOW[hud.timeMode] * 1.1} wet={hud.weatherMode === 'rain'} />
@@ -644,76 +886,115 @@ export default function App() {
           checkpoints={checkpoints}
           checkpointIdx={hud.checkpointIdx}
         />
-        {hud.gameMode === 'Battle Arena' && arenaStarted && (
-          <ArenaShooter
-            team={arenaTeam}
-            remotePlayers={remotePlayers}
-            onKill={(nprReward, xpReward, weapon) => {
+        {hud.gameMode === 'Vice City' && (
+          <ViceCityWorld
+            roads={roads}
+            onMissionPassed={(m) => {
               setHud((p) => {
-                const nextXp = p.xp + xpReward;
+                const nextXp = p.xp + m.rewardXp;
                 return {
                   ...p,
-                  npr: p.npr + nprReward,
+                  npr: p.npr + m.rewardNpr,
                   xp: nextXp,
                   level: Math.floor(nextXp / 200) + 1,
-                  wins: p.wins + 1,
-                  toast: `Eliminated with ${weapon}! +NPR ${nprReward} · +${xpReward} XP`
+                  missionsCompleted: p.missionsCompleted + 1,
+                  toast: `MISSION PASSED: ${m.title} (+NPR ${m.rewardNpr})`
                 };
               });
             }}
-            onRemoteHit={(_targetId, kind) => mpRef.current?.sendAction(kind)}
-            onPickup={(label) => {
-              setHud((p) => ({ ...p, hp: Math.min(100, p.hp + 25), toast: label }));
+            onMissionFailed={(m, reason) => showToast(`${m.title} Failed: ${reason}`)}
+            onPoliceHit={(dmg, msg) => handleCrash(dmg, msg)}
+            onBusted={(bail, msg) => {
+              setHud((p) => ({ ...p, wantedStars: 0, hp: 100, npr: Math.max(0, p.npr - bail), toast: msg }));
             }}
-            onPlayerHit={(dmg, attacker) => {
-              setHud((p) => {
-                if (arenaState.respawnLeftSec > 0) return p;
-                const nextHp = p.hp - dmg;
-                if (nextHp <= 0) {
-                  arenaState.deaths += 1;
-                  arenaState.streak = 0;
-                  arenaState.respawnLeftSec = 3.0;
-                  if (arenaTeam === 'alpha') arenaState.bravoScore += 1;
-                  if (arenaTeam === 'bravo') arenaState.alphaScore += 1;
-                  return { ...p, hp: 100, toast: `Eliminated by ${attacker}! Respawning in 3s...` };
-                }
-                return { ...p, hp: nextHp };
-              });
+            onIncome={(amount, msg) => {
+              setHud((p) => ({ ...p, npr: p.npr + amount, toast: msg }));
             }}
+            onSetTarget={() => {}}
+            onToast={showToast}
+          />
+        )}
+        {hud.gameMode === 'Checkpoint Race' && (
+          <RaceMode
+            onRaceFinish={(placement, driftScore, sec) => {
+              const prize = placement === 1 ? 450 : 200;
+              setHud((p) => ({ ...p, npr: p.npr + prize, toast: `Race P${placement}! +NPR ${prize} · Drift ${driftScore} (${sec.toFixed(1)}s)` }));
+              submitMatchResult(profile, { mode: 'arcade', mapId: hud.cityId, teamSize: 'solo', placement, totalPlayers: 4, kills: 0, headshots: 0, damage: driftScore, survivalSec: Math.round(sec) }).then(({ profile: nextProf }) => setProfile(nextProf));
+            }}
+            onToast={showToast}
           />
         )}
         {hud.gameMode === 'Helicopter' && <HelicopterMode />}
 
-        {joined && <Waypoint x={targetLm.x} z={targetLm.z + (targetLm.id === 'home' ? 1.6 : 0)} radius={1.3} color="#ff7a3c" />}
+        {joined && hud.gameMode !== 'Battle Arena' && hud.gameMode !== 'Vice City' && <Waypoint x={targetLm.x} z={targetLm.z + (targetLm.id === 'home' ? 1.6 : 0)} radius={1.3} color="#ff7a3c" />}
 
-        {/* The composer turns off the renderer's own tone mapping, so it has to be the last colour step here */}
+        {/* Cinematic 35mm film optics: N8AO contact shadows, soft halation bloom, subtle lens CA, grain & desaturated ACES tone curve */}
         <EffectComposer key={quality} multisampling={0}>
-          {q.ao ? <N8AO halfRes aoRadius={1.6} distanceFalloff={1} intensity={2.4} /> : <></>}
-          {q.bloom ? <Bloom mipmapBlur luminanceThreshold={1.1} luminanceSmoothing={0.3} intensity={0.35} /> : <></>}
+          {q.ao ? <N8AO halfRes aoRadius={1.8} distanceFalloff={1.1} intensity={2.7} /> : <></>}
+          {q.bloom ? <Bloom mipmapBlur luminanceThreshold={0.95} luminanceSmoothing={0.35} intensity={0.42} radius={0.72} /> : <></>}
+          <ChromaticAberration
+            blendFunction={BlendFunction.NORMAL}
+            offset={new THREE.Vector2(0.00055, 0.00035)}
+            radialModulation
+            modulationOffset={0.35}
+          />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
-          <HueSaturation saturation={-0.08} />
-          <BrightnessContrast brightness={0.01} contrast={0.06} />
-          <Vignette offset={0.3} darkness={0.45} />
+          <HueSaturation saturation={-0.12} />
+          <BrightnessContrast brightness={-0.01} contrast={0.11} />
+          <Noise opacity={0.028} premultiply />
+          <Vignette offset={0.28} darkness={0.52} />
           {q.smaa ? <SMAA /> : <></>}
         </EffectComposer>
       </Canvas>
+      </CanvasErrorBoundary>
 
-      {!joined ? (
-        <LoginOverlay initialError={lobbyError} initialCity={hud.cityId} onJoin={handleJoin} />
+      {adminOpen ? (
+        <AdminPortal
+          profile={profile}
+          onExit={() => {
+            setAdminOpen(false);
+            if (window.location.pathname.startsWith('/admin')) window.history.replaceState({}, '', '/');
+          }}
+        />
+      ) : !bootDone ? (
+        <BootScreen onReady={() => setBootDone(true)} />
+      ) : !joined ? (
+        <LoginOverlay
+          initialError={lobbyError}
+          initialCity={hud.cityId}
+          onAuthenticated={(p) => setProfile(p)}
+          onJoin={handleJoin}
+        />
       ) : hud.gameMode === 'Battle Arena' && !arenaStarted ? (
         <ArenaLobby
-          playerName={roomInfo?.players.find((p) => p.id === myId)?.name || 'Aarav'}
+          profile={profile}
+          playerName={profile.username || roomInfo?.players.find((p) => p.id === myId)?.name || 'Operator'}
           roomCode={roomInfo?.code || 'SOLO'}
           mpOnline={mpOnline}
           team={arenaTeam}
           remotePlayers={remotePlayers}
           onPickTeam={(t) => {
             setArenaTeam(t);
-            setRiderColor(t === 'alpha' ? '#991b1b' : t === 'bravo' ? '#1d4ed8' : '#7f1d1d');
+            setRiderColor(t === 'alpha' ? '#5e2c2a' : t === 'bravo' ? '#2c3e54' : '#46523c');
           }}
-          onStart={() => {
+          onOpenLoadout={() => setGarageOpen(true)}
+          onOpenSeasons={() => setMissionBoardOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenRoom={() => setRoomOpen(true)}
+          onOpenStore={() => setStoreOpen(true)}
+          onOpenAdmin={() => setAdminOpen(true)}
+          onLaunchCityMode={(m) => handleSelectMode(m)}
+          onStart={({ matchMode, teamSize, mapId }) => {
+            const safeMapId = (mapId in BATTLE_MAP_THEMES ? mapId : 'kathmandu') as BattleMapId;
+            const [sx, sz] = BATTLE_MAP_THEMES[safeMapId].spawnPoints[0];
+            arenaState.activeMapId = safeMapId;
+            setActiveMapId(safeMapId);
+            gameModeManager.configure(matchMode, teamSize, safeMapId);
+            arenaState.fpv = true;
+            arenaState.aimPitch = 0;
+            setPostMatch(null);
             setArenaStarted(true);
-            window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: 0, z: 14 } }));
+            window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: sx, z: sz, yaw: 0 } }));
           }}
           onExit={() => handleSelectMode('Free Ride')}
         />
@@ -729,6 +1010,9 @@ export default function App() {
             chatLog={chatLog}
             quality={quality}
             menuOpen={menuOpen}
+            userSettings={profile.userSettings}
+            postMatch={postMatch}
+            onClosePostMatch={() => setPostMatch(null)}
             onMenu={(open) => { setMenuOpen(open); if (open) { setRoomOpen(false); setGarageOpen(false); } }}
             onQuality={pickQuality}
             onSendChat={handleSendChat}
@@ -736,6 +1020,15 @@ export default function App() {
             onOpenGarage={() => { setGarageOpen((v) => !v); setMenuOpen(false); setRoomOpen(false); }}
             onSelectCity={handleSelectCity}
             onSelectMode={handleSelectMode}
+            onOpenMissions={() => { setMissionBoardOpen((v) => { const n = !v; viceState.missionBoardOpen = n; return n; }); setMenuOpen(false); setGarageOpen(false); setRoomOpen(false); }}
+            onOpenBuyMenu={() => { arenaState.buyMenuOpen = true; setBuyMenuOpen(true); }}
+            onArenaRematch={() => {
+              resetArenaMatch();
+              setArenaStarted(false);
+              setBuyMenuOpen(false);
+              setPostMatch(null);
+              setHud((p) => ({ ...p, hp: 100, armor: 100 }));
+            }}
             onStartVoice={handleStartVoice}
             onStopVoice={handleStopVoice}
             onTimeChange={(timeMode) => setHud((p) => ({ ...p, timeMode }))}
@@ -746,35 +1039,114 @@ export default function App() {
               setHud((p) => {
                 const next = !p.soundOn;
                 soundEngine.enabled = next;
+                radioEngine.enabled = next;
+                if (!next) radioEngine.stopRadio();
+                else if (p.gameMode === 'Vice City' && viceState.radioStation !== 'off') radioEngine.setStation(viceState.radioStation);
                 hudPosRef.current.soundOn = next;
                 return { ...p, soundOn: next };
               })
             }
             onSelectTarget={(targetId) => setHud((p) => ({ ...p, targetId }))}
           />
-          {garageOpen && (
-            <GaragePanel
+          {buyMenuOpen && hud.gameMode === 'Battle Arena' && (
+            <ArenaBuyMenu
               npr={hud.npr}
-              upgrades={upgrades}
-              onUpgrade={handleBuyUpgrade}
-              onColor={handleBikeColor}
-              onClose={() => setGarageOpen(false)}
-            />
-          )}
-          {roomOpen && roomInfo && (
-            <RoomPanel
-              room={roomInfo}
-              myId={myId}
-              localX={hud.playerX}
-              localZ={hud.playerZ}
-              onClose={() => setRoomOpen(false)}
-              onKick={(id) => mpRef.current?.kickPlayer(id)}
-              onPromote={(id) => mpRef.current?.promoteHost(id)}
-              onToggleMute={(id) => mpRef.current?.toggleMute(id)}
-              onLeave={handleLeaveRoom}
+              onSpend={(cost, label) => {
+                if (hudRef.current.npr < cost) { showToast(`Need NPR ${cost}`); return false; }
+                soundEngine.chime(720);
+                setHud((p) => ({ ...p, npr: p.npr - cost, armor: arenaState.armor, toast: label }));
+                return true;
+              }}
+              onClose={() => { arenaState.buyMenuOpen = false; setBuyMenuOpen(false); }}
             />
           )}
         </>
+      )}
+
+      {/* Global Drawers / Modals accessible from BOTH Lobby Dashboard AND In-Game HUD */}
+      {bootDone && joined && missionBoardOpen && (
+        <MissionBoard
+          profile={profile}
+          initialTab={hud.gameMode === 'Vice City' ? 'story' : 'seasons'}
+          onClaimReward={(task) => {
+            claimSeasonReward(profile, task.id, task.bpReward, task.xpReward).then((next) => {
+              setProfile(next);
+              soundEngine.chime(880);
+              showToast(`Claimed +${task.bpReward} BP & +${task.xpReward} XP!`);
+            });
+          }}
+          onStartMission={(m) => {
+            viceState.activeMissionId = m.id;
+            viceState.stageIdx = 0;
+            viceState.timeLeftSec = m.timeLimitSec;
+            viceState.banner = { kind: 'start', title: `${m.code}: ${m.title}`, subtitle: m.stages[0].label, ts: performance.now() / 1000 };
+            showToast(`Mission Started: ${m.title}`);
+          }}
+          onCancelMission={() => {
+            clearViceMission();
+            showToast('Mission cancelled');
+          }}
+          onClose={() => { viceState.missionBoardOpen = false; setMissionBoardOpen(false); }}
+        />
+      )}
+      {bootDone && joined && garageOpen && (
+        <GaragePanel
+          npr={hud.npr}
+          upgrades={upgrades}
+          profile={profile}
+          onUpgrade={handleBuyUpgrade}
+          onColor={handleBikeColor}
+          onEquipLoadout={(nextLoadout, previewColor) => {
+            if (previewColor) setRiderColor(previewColor);
+            syncLoadout(profile, nextLoadout).then((p) => {
+              setProfile(p);
+              showToast('Loadout equipped & synced!');
+            });
+          }}
+          onPurchaseItem={(item) => {
+            purchaseCosmetic(profile, item.id, item.category, item.costBp).then((next) => {
+              if (!next) { showToast(`Need ${item.costBp} BP!`); return; }
+              setProfile(next);
+              soundEngine.chime(820);
+              showToast(`Unlocked ${item.name}!`);
+            });
+          }}
+          onClose={() => setGarageOpen(false)}
+        />
+      )}
+      {bootDone && joined && storeOpen && (
+        <StoreModal
+          profile={profile}
+          onProfileUpdate={(p) => setProfile(p)}
+          onToast={showToast}
+          onClose={() => setStoreOpen(false)}
+        />
+      )}
+      {bootDone && joined && settingsOpen && (
+        <SettingsModal
+          settings={profile.userSettings}
+          onSave={(next) => {
+            pickQuality(next.quality);
+            syncSettings(profile, next).then((p) => {
+              setProfile(p);
+              showToast('Settings saved & synced!');
+            });
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {bootDone && joined && roomOpen && roomInfo && (
+        <RoomPanel
+          room={roomInfo}
+          myId={myId}
+          localX={hud.playerX}
+          localZ={hud.playerZ}
+          onClose={() => setRoomOpen(false)}
+          onKick={(id) => mpRef.current?.kickPlayer(id)}
+          onPromote={(id) => mpRef.current?.promoteHost(id)}
+          onToggleMute={(id) => mpRef.current?.toggleMute(id)}
+          onLeave={handleLeaveRoom}
+        />
       )}
     </>
   );

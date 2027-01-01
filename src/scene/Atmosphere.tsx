@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Environment } from '@react-three/drei';
 import * as THREE from 'three';
+import { BattleMapTheme } from '../data/battleMaps';
 import { WEATHER_PRESETS } from '../data/kathmandu';
 import { TimeMode, WeatherMode } from '../types';
 import { QualityPreset } from '../utils/quality';
@@ -17,7 +18,8 @@ const LOOKS: Record<TimeMode, Look> = {
   morning: { zenith: '#2f66a8', horizon: '#bfd2de', glow: '#fff0d2', sun: '#fff1dc', ground: '#8b8478', sunPos: [90, 85, 110], sunInt: 3.3, hemi: 0.9, env: 1.0, stars: 0, cloud: '#ffffff' },
   golden: { zenith: '#2f5f9e', horizon: '#d9b48c', glow: '#ffb866', sun: '#ffc98c', ground: '#8a7560', sunPos: [120, 44, 85], sunInt: 3.6, hemi: 0.95, env: 1.1, stars: 0, cloud: '#ffe3c4' },
   dusk: { zenith: '#1c2747', horizon: '#a8697a', glow: '#ff8a4a', sun: '#ff9a68', ground: '#3b3440', sunPos: [-110, 20, -80], sunInt: 1.5, hemi: 1.0, env: 1.2, stars: 0.35, cloud: '#c9808a' },
-  night: { zenith: '#060a16', horizon: '#1d2940', glow: '#3c5078', sun: '#9db6e6', ground: '#10141c', sunPos: [60, 90, 40], sunInt: 0.8, hemi: 1.5, env: 1.6, stars: 1, cloud: '#26324a' }
+  night: { zenith: '#060a16', horizon: '#1d2940', glow: '#3c5078', sun: '#9db6e6', ground: '#10141c', sunPos: [60, 90, 40], sunInt: 0.8, hemi: 1.5, env: 1.6, stars: 1, cloud: '#26324a' },
+  vice: { zenith: '#1b1145', horizon: '#e84c8e', glow: '#ff8e53', sun: '#ff70a6', ground: '#2a1638', sunPos: [-130, 22, -95], sunInt: 2.3, hemi: 1.05, env: 1.25, stars: 0.55, cloud: '#ff7eb6' }
 };
 
 const skyVert = `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
@@ -169,6 +171,58 @@ function RainStreaks() {
   );
 }
 
+function makeSoftDot() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d')!;
+  const g = x.createRadialGradient(32, 32, 0, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255,255,255,0.95)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function DustMotes({ color, opacity }: { color: string; opacity: number }) {
+  const ref = useRef<THREE.Points>(null);
+  const dotTex = useMemo(makeSoftDot, []);
+  useEffect(() => () => dotTex.dispose(), [dotTex]);
+  const geometry = useMemo(() => {
+    const r = rng(77);
+    const count = 180;
+    const arr = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = (r() - 0.5) * 44;
+      arr[i * 3 + 1] = 0.5 + r() * 8.5;
+      arr[i * 3 + 2] = (r() - 0.5) * 44;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    return g;
+  }, []);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useFrame(({ camera, clock }, rawDt) => {
+    if (!ref.current) return;
+    const dt = Math.min(rawDt, 0.05);
+    const t = clock.elapsedTime;
+    const pos = geometry.attributes.position.array as Float32Array;
+    for (let i = 0; i < pos.length; i += 3) {
+      pos[i] += Math.sin(t * 0.25 + i) * 0.08 * dt;
+      pos[i + 1] += Math.cos(t * 0.18 + i * 0.7) * 0.05 * dt;
+      if (pos[i + 1] > 9.5) pos[i + 1] = 0.6;
+      if (pos[i + 1] < 0.4) pos[i + 1] = 8.8;
+    }
+    geometry.attributes.position.needsUpdate = true;
+    ref.current.position.set(camera.position.x, 0, camera.position.z);
+  });
+  return (
+    <points ref={ref} geometry={geometry} frustumCulled={false}>
+      <pointsMaterial map={dotTex} color={color} size={0.14} sizeAttenuation transparent opacity={opacity} depthWrite={false} blending={THREE.AdditiveBlending} />
+    </points>
+  );
+}
+
 /** Sun whose shadow window follows the player, so shadow detail stays sharp anywhere on the map. */
 function FollowSun({ look, dim, quality, focus }: { look: Look; dim: number; quality: QualityPreset; focus: React.MutableRefObject<{ x: number; z: number }> }) {
   const light = useRef<THREE.DirectionalLight>(null);
@@ -205,34 +259,62 @@ function FollowSun({ look, dim, quality, focus }: { look: Look; dim: number; qua
 }
 
 export const Atmosphere = memo(function Atmosphere({
-  timeMode, weatherMode, quality, focus
+  timeMode, weatherMode, quality, focus, arenaTheme
 }: {
   timeMode: TimeMode;
   weatherMode: WeatherMode;
   quality: QualityPreset;
   focus: React.MutableRefObject<{ x: number; z: number }>;
+  arenaTheme?: BattleMapTheme | null;
 }) {
   const w = WEATHER_PRESETS[weatherMode];
-  const cover = weatherMode === 'rain' ? 1 : weatherMode === 'mist' ? 0.6 : 0.12;
-  const look = useMemo(() => {
+  const cover = arenaTheme ? (arenaTheme.id === 'pokhara' ? 0.42 : arenaTheme.id === 'mustang' ? 0.08 : 0.25) : (weatherMode === 'rain' ? 1 : weatherMode === 'mist' ? 0.6 : 0.12);
+  const look = useMemo<Look>(() => {
+    if (arenaTheme) {
+      return {
+        zenith: arenaTheme.skyTop,
+        horizon: arenaTheme.skyHorizon,
+        glow: arenaTheme.skyHorizon,
+        sun: arenaTheme.sunColor,
+        ground: arenaTheme.outerColor,
+        sunPos: arenaTheme.id === 'mustang' ? [110, 95, 70] : [85, 92, 110],
+        sunInt: arenaTheme.sunIntensity,
+        hemi: 1.05,
+        env: 0.9,
+        stars: 0,
+        cloud: arenaTheme.id === 'mustang' ? '#fff4e0' : '#f1f5f9'
+      };
+    }
     const L = LOOKS[timeMode];
     if (weatherMode === 'clear') return L;
     const grey = new THREE.Color(weatherMode === 'rain' ? '#6f7a84' : '#a9b2b6').multiplyScalar(timeMode === 'night' ? 0.12 : timeMode === 'dusk' ? 0.45 : 1);
     const mix = (c: string, k: number) => `#${new THREE.Color(c).lerp(grey, k).getHexString()}`;
     return { ...L, zenith: mix(L.zenith, 0.75), horizon: mix(L.horizon, 0.7), cloud: mix(L.cloud, 0.5), stars: 0 };
-  }, [timeMode, weatherMode]);
+  }, [timeMode, weatherMode, arenaTheme]);
 
   return (
     <>
-      <fog attach="fog" args={[look.horizon, w.fogNear * 0.7, w.fogFar * 1.5]} />
+      <fog attach="fog" args={arenaTheme ? [arenaTheme.fogColor, arenaTheme.fogNear, arenaTheme.fogFar] : [look.horizon, w.fogNear * 0.7, w.fogFar * 1.5]} />
       <SkyDome look={look} cover={cover} />
-      <Ridges look={look} haze={weatherMode === 'clear' ? 0 : 0.4} />
-      <Environment key={`${timeMode}-${weatherMode}`} frames={1} resolution={128} environmentIntensity={look.env}>
+      {!arenaTheme && <Ridges look={look} haze={weatherMode === 'clear' ? 0 : 0.4} />}
+      <Environment key={arenaTheme ? arenaTheme.id : `${timeMode}-${weatherMode}`} frames={1} resolution={128} environmentIntensity={look.env}>
         <SkyDome look={look} cover={cover} disc={0} />
       </Environment>
       {/* Night sky colours are too dark to light anything, so moonlit fill gets its own blue */}
-      <hemisphereLight args={timeMode === 'night' ? ['#6f8cc4', '#4a4238', 0.75] : [look.horizon, look.ground, look.hemi]} />
-      <FollowSun look={look} dim={weatherMode === 'rain' ? 0.3 : weatherMode === 'mist' ? 0.55 : 1} quality={quality} focus={focus} />
+      <hemisphereLight args={arenaTheme ? [arenaTheme.hemiSky, arenaTheme.hemiGround, 0.98] : (timeMode === 'night' ? ['#6f8cc4', '#4a4238', 0.75] : [look.horizon, look.ground, look.hemi * 0.92])} />
+      <FollowSun look={look} dim={arenaTheme ? 1 : (weatherMode === 'rain' ? 0.3 : weatherMode === 'mist' ? 0.55 : 1)} quality={quality} focus={focus} />
+      {/* Subtle neutral sky fill in Battle Arena (eliminates red/orange glow bleed on walls!) */}
+      <directionalLight
+        position={[-look.sunPos[0] * 0.6, Math.max(18, look.sunPos[1] * 0.4), -look.sunPos[2] * 0.6]}
+        color={arenaTheme ? arenaTheme.hemiSky : (timeMode === 'night' ? '#8ab4f8' : timeMode === 'vice' ? '#00f5d4' : timeMode === 'dusk' ? '#c89ab2' : '#ffcf9c')}
+        intensity={arenaTheme ? 0.42 : (timeMode === 'night' ? 0.32 : timeMode === 'vice' ? 0.85 : 0.48)}
+      />
+      {!arenaTheme && !w.rain && (
+        <DustMotes
+          color={timeMode === 'golden' ? '#ffe0b2' : timeMode === 'dusk' ? '#e8c4c4' : '#f1ede4'}
+          opacity={timeMode === 'night' ? 0.14 : timeMode === 'golden' ? 0.34 : 0.22}
+        />
+      )}
       {w.rain && <RainStreaks />}
     </>
   );

@@ -4,7 +4,9 @@ import { LANDMARKS } from '../data/kathmandu';
 import { BUS_STOP_SPOT, HOSPITAL_SPOT, KIRANA_SPOT } from '../scene/CityServices';
 import { JUDDHA_SALIK_SPOT, NEW_ROAD_GATE_SPOT } from '../scene/NewRoadGate';
 import { RoadSeg } from '../types';
+import { computeGpsRoute, routeDistance } from '../utils/gpsRouter';
 import { ride } from '../utils/rideState';
+import { viceState } from '../utils/viceState';
 
 interface GpsFix {
   lat: number;
@@ -133,7 +135,7 @@ export function InteractiveMap({
           const local = latLonToLocal(fix.lat, fix.lon, cityId);
           // Clamp inside the rendered OSM city radius so the rider never lands on empty outer ground
           if (Math.hypot(local.x, local.z) < 200) {
-            window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: local.x, z: local.z } }));
+            window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: local.x, z: local.z } }));
           }
         }
       },
@@ -220,17 +222,75 @@ export function InteractiveMap({
     c.strokeStyle = tileMode ? 'rgba(255, 224, 150, 0.35)' : '#536068';
     c.stroke(roadPath);
 
-    // Active navigation route line
+    // Active navigation route line — real road-following GPS path!
+    const hasMission = viceState.active && !!viceState.activeMissionId;
     const target = LANDMARKS.find((l) => l.id === targetId);
-    if (target) {
-      c.lineWidth = 3.2 / Math.max(0.7, zoom * 0.6);
-      c.strokeStyle = '#ff6b2b';
-      c.setLineDash([7, 6]);
+    const destX = hasMission ? viceState.objectiveX : target?.x;
+    const destZ = hasMission ? viceState.objectiveZ : target?.z;
+    const destColor = hasMission ? (viceState.objectiveColor || '#00f5d4') : '#ff6b2b';
+    if (destX !== undefined && destZ !== undefined) {
+      const gpsPts = computeGpsRoute(roads, playerX, playerZ, destX, destZ);
+      if (gpsPts.length >= 2) {
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+        c.beginPath();
+        c.moveTo(gpsPts[0].x, gpsPts[0].z);
+        for (let i = 1; i < gpsPts.length; i++) c.lineTo(gpsPts[i].x, gpsPts[i].z);
+        c.lineWidth = 7.5 / Math.max(0.7, zoom * 0.65);
+        c.strokeStyle = hasMission ? 'rgba(0, 245, 212, 0.35)' : 'rgba(255, 107, 43, 0.35)';
+        c.stroke();
+        c.lineWidth = 3.2 / Math.max(0.7, zoom * 0.65);
+        c.strokeStyle = hasMission ? '#00f5d4' : '#ff7a3c';
+        c.stroke();
+      }
+      // Pulsing destination pin
       c.beginPath();
-      c.moveTo(playerX, playerZ);
-      c.lineTo(target.x, target.z);
+      c.arc(destX, destZ, 11 / Math.max(0.7, zoom * 0.7), 0, Math.PI * 2);
+      c.strokeStyle = destColor;
+      c.lineWidth = 2.4 / Math.max(0.7, zoom * 0.7);
       c.stroke();
-      c.setLineDash([]);
+      c.beginPath();
+      c.arc(destX, destZ, 5 / Math.max(0.7, zoom * 0.7), 0, Math.PI * 2);
+      c.fillStyle = destColor;
+      c.fill();
+    }
+
+    // Vice City police, mission start, business & syndicate blips
+    if (viceState.active) {
+      for (const b of viceState.blips) {
+        if (b.kind === 'business') {
+          c.fillStyle = '#00f5d4';
+          c.fillRect(b.x - 6, b.z - 6, 12, 12);
+          c.fillStyle = '#0b0f14';
+          c.font = 'bold 9px sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText('$', b.x, b.z + 0.5);
+        } else if (b.kind === 'mission') {
+          c.beginPath();
+          c.arc(b.x, b.z, 7.5, 0, Math.PI * 2);
+          c.fillStyle = '#ff2e97';
+          c.fill();
+          c.fillStyle = '#fff';
+          c.font = 'bold 8px sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText('M', b.x, b.z + 0.5);
+        } else if (b.kind === 'police') {
+          c.beginPath();
+          c.arc(b.x, b.z, 7, 0, Math.PI * 2);
+          c.fillStyle = '#ef4444';
+          c.strokeStyle = '#3b82f6';
+          c.lineWidth = 2.5;
+          c.fill();
+          c.stroke();
+        } else if (b.kind === 'enemy') {
+          c.beginPath();
+          c.arc(b.x, b.z, 5.5, 0, Math.PI * 2);
+          c.fillStyle = '#dc2626';
+          c.fill();
+        }
+      }
     }
 
     // Service Pins: Petrol Pump, Hospital, Kirana Shop, Bus Stop
@@ -292,10 +352,16 @@ export function InteractiveMap({
       c.stroke();
     }
 
-    // Player heading arrow
+    // Player heading arrow + soft FOV vision cone
     c.save();
     c.translate(playerX, playerZ);
     c.rotate(-playerYaw);
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.arc(0, 0, 26 / Math.max(0.6, zoom * 0.8), -Math.PI / 2 - 0.45, -Math.PI / 2 + 0.45);
+    c.closePath();
+    c.fillStyle = viceState.active ? 'rgba(0, 245, 212, 0.2)' : 'rgba(255, 255, 255, 0.16)';
+    c.fill();
     c.beginPath();
     c.moveTo(0, -11);
     c.lineTo(7.5, 8);
@@ -310,7 +376,7 @@ export function InteractiveMap({
     c.restore();
 
     c.restore();
-  }, [roadPath, zoom, tileMode, tileTick, cityId, playerX, playerZ, playerYaw, targetId, gpsLocal]);
+  }, [roadPath, roads, zoom, tileMode, tileTick, cityId, playerX, playerZ, playerYaw, targetId, gpsLocal]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const cvs = cvsRef.current;
@@ -330,18 +396,22 @@ export function InteractiveMap({
     if (best) onSelectTarget(best.id);
   };
 
+  const hasMission = viceState.active && !!viceState.activeMissionId;
   const target = LANDMARKS.find((l) => l.id === targetId) || LANDMARKS[0];
-  const dist = Math.round(Math.hypot(target.x - playerX, target.z - playerZ));
-  const dir = cardinalOf(target.x - playerX, target.z - playerZ);
+  const destX = hasMission ? viceState.objectiveX : target.x;
+  const destZ = hasMission ? viceState.objectiveZ : target.z;
+  const gpsLen = useMemo(() => routeDistance(computeGpsRoute(roads, playerX, playerZ, destX, destZ)), [roads, playerX, playerZ, destX, destZ]);
+  const dist = Math.round(Math.hypot(destX - playerX, destZ - playerZ));
+  const dir = cardinalOf(destX - playerX, destZ - playerZ);
 
   return (
     <div className="imap-backdrop" onClick={onClose}>
       <div className="imap-card" onClick={(e) => e.stopPropagation()}>
         <div className="imap-head">
           <div>
-            <h3>{NEPAL_CITIES[cityId].name} Live Map</h3>
+            <h3>{NEPAL_CITIES[cityId].name} Live GPS Map</h3>
             <small>
-              To <b>{target.name}</b> · {dist} m ({dir}) · [H] Hospital · [S] Shop · [P] Petrol · [B] Bus
+              To <b>{hasMission ? viceState.objectiveLabel : target.name}</b> · {dist} m ({dir}) · {gpsLen} m via streets
             </small>
           </div>
           <div className="imap-actions">
@@ -388,7 +458,7 @@ export function InteractiveMap({
                   setGps({ lat: s.lat, lon: s.lon, acc: 5, heading: null });
                   setGpsStatus(`Location set: ${s.label} — spawned in city center`);
                   // Always spawn right inside the rendered 3D city center so the rider sees real buildings & streets!
-                  window.dispatchEvent(new CustomEvent('yatra:teleport', { detail: { x: 0, z: 8 } }));
+                  window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: 0, z: 8 } }));
                 }}
               >
                 📍 {s.label}

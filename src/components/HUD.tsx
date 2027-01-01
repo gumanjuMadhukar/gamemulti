@@ -2,23 +2,28 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { CITY_LIST, CityId } from '../data/cities';
 import { LANDMARKS, TIME_PRESETS, WEATHER_PRESETS } from '../data/kathmandu';
 import { ChatMessage } from '../net/multiplayer';
-import { CameraMode, GameMode, HudState, LandmarkPin, RoadSeg, TimeMode, WeatherMode } from '../types';
+import { CameraMode, DeathBoxItem, GameMode, HudState, LandmarkPin, PostMatchSummary, RoadSeg, TimeMode, UserSettings, WeatherMode } from '../types';
+import { gameModeManager } from '../utils/gameModeManager';
 import { TANK_LITRES } from '../utils/bikeSim';
 import { ride } from '../utils/rideState';
 import { QUALITY, QualityLevel } from '../utils/quality';
 import { Icon } from './Icon';
 import { TouchControls } from './TouchControls';
 import { InteractiveMap } from './InteractiveMap';
+import { RADIO_STATIONS, radioEngine } from '../audio/radioEngine';
+import { computeGpsRoute, cardinalLabel } from '../utils/gpsRouter';
 import { ARENA_WEAPONS, arenaState } from '../utils/arenaState';
+import { viceState } from '../utils/viceState';
 
 const MODES: { id: GameMode; about: string }[] = [
   { id: 'Free Ride', about: 'Explore the city at your own pace' },
+  { id: 'Vice City', about: 'Neon sunset, 6 story missions & 1–5★ police' },
   { id: 'Checkpoint Race', about: 'Six gates against the clock' },
   { id: 'Collect & Earn', about: 'Find brass mohars for NPR' },
-  { id: 'Battle Arena', about: 'PUBG-style shooting & combat' },
+  { id: 'Battle Arena', about: 'PUBG TDM & CS2 tactical warehouse' },
   { id: 'Helicopter', about: 'Fly rescue chopper over Nepal' }
 ];
-const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night'];
+const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night', 'vice'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
 const CAM_ORDER: CameraMode[] = ['chase', 'close', 'fpv'];
 const CAM_LABEL: Record<CameraMode, string> = { chase: 'Chase', close: 'Close', fpv: 'Helmet' };
@@ -52,8 +57,8 @@ function Compass({ yaw, x, z, targetId }: { yaw: number; x: number; z: number; t
 }
 
 const MAP = 168;
-/** Heading-up map. Roads are cached as one path so each redraw is a single stroke. */
-const MiniMap = memo(function MiniMap({ roads, x, z, yaw, targetId }: { roads: RoadSeg[]; x: number; z: number; yaw: number; targetId: string }) {
+/** Heading-up Vice City-style GPS minimap with road-following route, edge destination pointer & police/mission blips. */
+const MiniMap = memo(function MiniMap({ roads, x, z, yaw, targetId, isVice }: { roads: RoadSeg[]; x: number; z: number; yaw: number; targetId: string; isVice: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const path = useMemo(() => {
     const p = new Path2D();
@@ -72,65 +77,182 @@ const MiniMap = memo(function MiniMap({ roads, x, z, yaw, targetId }: { roads: R
     const k = 0.72;
     c.setTransform(2, 0, 0, 2, 0, 0);
     c.clearRect(0, 0, MAP, MAP);
-    c.fillStyle = '#14181b';
+    c.fillStyle = isVice ? '#100a1d' : '#14181b';
     c.fillRect(0, 0, MAP, MAP);
+
+    const hasMission = isVice && !!viceState.activeMissionId;
+    const targetLm = LANDMARKS.find((l) => l.id === targetId);
+    const destX = hasMission ? viceState.objectiveX : targetLm?.x;
+    const destZ = hasMission ? viceState.objectiveZ : targetLm?.z;
+    const destColor = hasMission ? (viceState.objectiveColor || '#00f5d4') : '#ff7a3c';
+
     c.save();
     c.translate(MAP / 2, MAP * 0.6);
     c.rotate(yaw);
     c.scale(k, k);
     c.translate(-x, -z);
+
+    // Street base
     c.lineCap = 'round';
+    c.lineJoin = 'round';
     c.lineWidth = 9;
-    c.strokeStyle = '#0b0d0f';
+    c.strokeStyle = isVice ? '#1d1230' : '#0b0d0f';
     c.stroke(path);
     c.lineWidth = 5.5;
-    c.strokeStyle = '#4d565c';
+    c.strokeStyle = isVice ? '#4f3a6e' : '#4d565c';
     c.stroke(path);
-    const target = LANDMARKS.find((l) => l.id === targetId);
-    if (target) {
-      c.lineWidth = 2.4;
-      c.strokeStyle = '#ff7a3c';
-      c.setLineDash([6, 6]);
-      c.beginPath();
-      c.moveTo(x, z);
-      c.lineTo(target.x, target.z);
-      c.stroke();
-      c.setLineDash([]);
+
+    // Real road-following GPS route line from player to destination!
+    if (destX !== undefined && destZ !== undefined) {
+      const gpsPts = computeGpsRoute(roads, x, z, destX, destZ);
+      if (gpsPts.length >= 2) {
+        c.beginPath();
+        c.moveTo(gpsPts[0].x, gpsPts[0].z);
+        for (let i = 1; i < gpsPts.length; i++) c.lineTo(gpsPts[i].x, gpsPts[i].z);
+        // Outer neon glow
+        c.lineWidth = 7.2;
+        c.strokeStyle = hasMission ? 'rgba(0, 245, 212, 0.42)' : 'rgba(255, 122, 60, 0.35)';
+        c.stroke();
+        // Crisp inner route
+        c.lineWidth = 3.2;
+        c.strokeStyle = hasMission ? '#00f5d4' : '#ff9852';
+        c.stroke();
+      }
     }
+
+    // Landmark pins
     for (const lm of LANDMARKS) {
+      const active = !hasMission && lm.id === targetId;
       c.beginPath();
-      c.arc(lm.x, lm.z, lm.id === targetId ? 6 : 3.6, 0, 7);
-      c.fillStyle = lm.id === targetId ? '#ff7a3c' : '#d9dcdd';
+      c.arc(lm.x, lm.z, active ? 6 : 3.2, 0, 7);
+      c.fillStyle = active ? '#ff7a3c' : (isVice ? 'rgba(255,255,255,0.45)' : '#d9dcdd');
       c.fill();
     }
+
+    // Vice City blips: Mission starts, Businesses, Enemies, Police cruisers & Active Objective
+    if (isVice) {
+      const policeFlash = Math.floor(performance.now() / 180) % 2 === 0;
+      for (const b of viceState.blips) {
+        if (b.kind === 'business') {
+          c.fillStyle = '#00f5d4';
+          c.fillRect(b.x - 5, b.z - 5, 10, 10);
+        } else if (b.kind === 'mission') {
+          c.beginPath();
+          c.arc(b.x, b.z, 6.2, 0, 7);
+          c.fillStyle = '#ff2e97';
+          c.fill();
+          c.strokeStyle = '#fff';
+          c.lineWidth = 1.6;
+          c.stroke();
+        } else if (b.kind === 'enemy') {
+          c.beginPath();
+          c.arc(b.x, b.z, 4.8, 0, 7);
+          c.fillStyle = '#ef4444';
+          c.fill();
+        } else if (b.kind === 'police') {
+          c.beginPath();
+          c.arc(b.x, b.z, 6.8, 0, 7);
+          c.fillStyle = policeFlash ? '#ef4444' : '#3b82f6';
+          c.fill();
+          c.strokeStyle = '#fff';
+          c.lineWidth = 1.6;
+          c.stroke();
+        }
+      }
+    }
+
+    // Destination beacon dot
+    if (destX !== undefined && destZ !== undefined) {
+      const pulse = 6.5 + Math.sin(performance.now() / 180) * 1.8;
+      c.beginPath();
+      c.arc(destX, destZ, pulse + 3.5, 0, 7);
+      c.strokeStyle = destColor;
+      c.lineWidth = 2;
+      c.stroke();
+      c.beginPath();
+      c.arc(destX, destZ, 5.2, 0, 7);
+      c.fillStyle = destColor;
+      c.fill();
+    }
+
     if (ride.pump) {
+      c.save();
       c.translate(ride.pump.x, ride.pump.z);
       c.rotate(-yaw);
       c.fillStyle = '#e8b23a';
-      c.fillRect(-7, -7, 14, 14);
+      c.fillRect(-6, -6, 12, 12);
       c.fillStyle = '#14181b';
-      c.font = '700 12px sans-serif';
+      c.font = '700 10px sans-serif';
       c.textAlign = 'center';
       c.textBaseline = 'middle';
       c.fillText('P', 0, 1);
+      c.restore();
     }
     c.restore();
+
+    // Clamp destination arrow right onto the minimap perimeter when destination is off-screen!
+    if (destX !== undefined && destZ !== undefined) {
+      const dx = destX - x;
+      const dz = destZ - z;
+      const cos = Math.cos(yaw);
+      const sin = Math.sin(yaw);
+      const sx = (dx * cos - dz * sin) * k;
+      const sy = (dx * sin + dz * cos) * k;
+      const distPx = Math.hypot(sx, sy);
+      const edgeR = MAP * 0.44;
+      if (distPx > edgeR) {
+        const px = MAP / 2 + (sx / distPx) * edgeR;
+        const py = MAP * 0.6 + (sy / distPx) * edgeR;
+        const ang = Math.atan2(sy, sx);
+        c.save();
+        c.translate(px, Math.max(14, Math.min(MAP - 14, py)));
+        c.rotate(ang);
+        c.beginPath();
+        c.moveTo(8, 0);
+        c.lineTo(-5, -5.5);
+        c.lineTo(-5, 5.5);
+        c.closePath();
+        c.fillStyle = destColor;
+        c.strokeStyle = '#090d12';
+        c.lineWidth = 2;
+        c.stroke();
+        c.fill();
+        c.restore();
+      }
+      // Crisp distance chip inside bottom corner of minimap
+      const dm = Math.round(Math.hypot(dx, dz));
+      c.fillStyle = 'rgba(10, 12, 18, 0.85)';
+      c.fillRect(6, MAP - 22, 62, 16);
+      c.fillStyle = destColor;
+      c.font = '700 10px sans-serif';
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      c.fillText(`${dm}m ${cardinalLabel(dx, dz)}`, 10, MAP - 14);
+    }
+
+    // Soft FOV vision cone + rotating white player arrow
     c.save();
     c.translate(MAP / 2, MAP * 0.6);
     c.beginPath();
-    c.moveTo(0, -9);
+    c.moveTo(0, 0);
+    c.arc(0, 0, 26, -Math.PI / 2 - 0.42, -Math.PI / 2 + 0.42);
+    c.closePath();
+    c.fillStyle = hasMission ? 'rgba(0, 245, 212, 0.16)' : 'rgba(255, 255, 255, 0.12)';
+    c.fill();
+    c.beginPath();
+    c.moveTo(0, -10);
     c.lineTo(6.5, 7);
     c.lineTo(0, 3.5);
     c.lineTo(-6.5, 7);
     c.closePath();
     c.fillStyle = '#fff';
     c.strokeStyle = '#0b0d0f';
-    c.lineWidth = 3;
+    c.lineWidth = 2.6;
     c.stroke();
     c.fill();
     c.restore();
-  }, [path, x, z, yaw, targetId]);
-  return <canvas ref={ref} className="minimap" width={MAP * 2} height={MAP * 2} role="img" aria-label="Map of nearby streets" />;
+  }, [path, roads, x, z, yaw, targetId, isVice]);
+  return <canvas ref={ref} className="minimap" width={MAP * 2} height={MAP * 2} role="img" aria-label="GPS minimap of nearby streets" />;
 });
 
 /** Rev counter with speed, gear, fuel and warning lamps. The red line starts at 5,500 rpm. */
@@ -185,8 +307,8 @@ function Segment<T extends string>({ label, items, value, onPick }: { label: str
 }
 
 export function HUD({
-  state, roads, pins, mpOnline, onlineCount, roomCode, chatLog, quality, menuOpen, onMenu, onQuality,
-  onSendChat, onOpenRoom, onOpenGarage, onSelectCity, onSelectMode, onStartVoice, onStopVoice, onTimeChange, onWeatherChange,
+  state, roads, pins, mpOnline, onlineCount, roomCode, chatLog, quality, menuOpen, userSettings, postMatch, onClosePostMatch, onMenu, onQuality,
+  onSendChat, onOpenRoom, onOpenGarage, onSelectCity, onSelectMode, onOpenMissions, onOpenBuyMenu, onArenaRematch, onStartVoice, onStopVoice, onTimeChange, onWeatherChange,
   onCameraChange, onToggleLight, onToggleSound, onSelectTarget
 }: {
   state: HudState;
@@ -198,6 +320,9 @@ export function HUD({
   chatLog: ChatMessage[];
   quality: QualityLevel;
   menuOpen: boolean;
+  userSettings?: UserSettings;
+  postMatch?: PostMatchSummary | null;
+  onClosePostMatch?: () => void;
   onMenu: (open: boolean) => void;
   onQuality: (q: QualityLevel) => void;
   onSendChat: (text: string) => void;
@@ -205,6 +330,9 @@ export function HUD({
   onOpenGarage: () => void;
   onSelectCity: (city: CityId) => void;
   onSelectMode: (mode: GameMode) => void;
+  onOpenMissions?: () => void;
+  onOpenBuyMenu?: () => void;
+  onArenaRematch?: () => void;
   onStartVoice: () => void;
   onStopVoice: () => void;
   onTimeChange: (m: TimeMode) => void;
@@ -216,7 +344,21 @@ export function HUD({
 }) {
   const [chat, setChat] = useState('');
   const [mapOpen, setMapOpen] = useState(false);
+  const [keybindsOpen, setKeybindsOpen] = useState(false);
   const [, arenaTick] = useState(0);
+
+  useEffect(() => {
+    const onF1 = (e: KeyboardEvent) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setKeybindsOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setKeybindsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onF1);
+    return () => window.removeEventListener('keydown', onF1);
+  }, []);
   // Real smoothed FPS + live network RTT ping monitor
   useEffect(() => {
     let frames = 0;
@@ -253,15 +395,19 @@ export function HUD({
   }, [mpOnline]);
 
   useEffect(() => {
-    if (state.gameMode !== 'Battle Arena') return;
+    if (state.gameMode !== 'Battle Arena' && state.gameMode !== 'Vice City') return;
     const id = setInterval(() => arenaTick((n) => n + 1), 80);
     return () => clearInterval(id);
   }, [state.gameMode]);
   const nowSec = performance.now() / 1000;
   const hitFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.hitAt < 0.16;
   const killFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.killAt < 0.28;
-  const dmgFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.damageFlashAt < 0.3;
-  const spreadPx = state.gameMode === 'Battle Arena' ? (arenaState.ads ? 4 : 10 + arenaState.spreadBloom * 220) : 10;
+  const dmgFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.damageFlashAt < 0.35;
+  const activeWeapon = ARENA_WEAPONS[arenaState.weaponIdx];
+  const sniperScoped = state.gameMode === 'Battle Arena' && arenaState.ads && activeWeapon.id === 'sniper';
+  const showScoreboard = state.gameMode === 'Battle Arena' && (arenaState.scoreboardOpen || arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore);
+  const spreadPx = state.gameMode === 'Battle Arena' ? (arenaState.ads ? 3 : (arenaState.crouching ? 6 : 10) + arenaState.spreadBloom * 220) : 10;
+  const viceBanner = state.gameMode === 'Vice City' && viceState.banner && nowSec - viceState.banner.ts < 3.6 ? viceState.banner : null;
   const target = LANDMARKS.find((l) => l.id === state.targetId) || LANDMARKS[1];
   const city = CITY_LIST.find((c) => c.id === state.cityId)!;
   const tool = (icon: Parameters<typeof Icon>[0]['name'], label: string, key: string, run: () => void, on = false) => (
@@ -277,33 +423,208 @@ export function HUD({
     <div className="hud">
       {state.gameMode === 'Battle Arena' && (
         <>
-          {dmgFlash && <div className="dmg-vignette" aria-hidden="true" />}
-          {!arenaState.pointerLocked && (
-            <div className="aim-pill">Click screen to lock 1:1 mouse aim · Tab toggle</div>
+          {dmgFlash && (
+            <>
+              <div className="dmg-vignette" aria-hidden="true" />
+              <div className="dmg-arc" style={{ transform: `translate(-50%, -50%) rotate(${arenaState.damageAngleDeg}deg)` }} aria-hidden="true" />
+            </>
           )}
-          {/* Dynamic PUBG-style crosshair with hit-marker flash */}
-          <div className={`crosshair ${arenaState.ads ? 'ads' : ''} ${hitFlash ? 'hit' : ''}`} style={{ ['--gap' as string]: `${spreadPx}px` }} aria-hidden="true">
-            <i /><i /><i /><i />
-            {(hitFlash || killFlash) && <span className={`hitmark ${killFlash ? 'kill' : ''}`}>✕</span>}
-          </div>
-
-          {/* Squad Scoreboard + Kill Feed */}
-          <div className="arena-score">
-            <span className="sc-a">ALPHA {arenaState.alphaScore}/{arenaState.targetScore}</span>
-            <span className="sc-vs">
-              {Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.fps} FPS · {mpOnline ? `${arenaState.pingMs} ms` : 'Local'}
-            </span>
-            <span className="sc-b">BRAVO {arenaState.bravoScore}/{arenaState.targetScore}</span>
-          </div>
-          {(arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) && (
-            <div className="respawn-overlay">
-              <h2>{arenaState.alphaScore >= arenaState.targetScore ? 'ALPHA SQUAD VICTORY!' : 'BRAVO SQUAD VICTORY!'}</h2>
-              <p>
-                Kills: <b>{arenaState.kills}</b> · Headshots: <b>{arenaState.headshots}</b> · Accuracy:{' '}
-                <b>{arenaState.shotsFired > 0 ? Math.round((arenaState.shotsHit / arenaState.shotsFired) * 100) : 0}%</b>
-              </p>
+          {arenaState.flashBlindSec > 0 && (
+            <div className="flash-blind" style={{ opacity: Math.min(0.95, arenaState.flashBlindSec) }} aria-hidden="true" />
+          )}
+          {sniperScoped && (
+            <div className="sniper-scope" aria-hidden="true">
+              <div className="scope-h" />
+              <div className="scope-v" />
+              <div className="scope-dot" />
             </div>
           )}
+          {!arenaState.pointerLocked && !arenaState.buyMenuOpen && (
+            <div className="aim-pill">Click screen to lock aim · [B] Buy · [G] Frag · [X] Flash · [H] Heal · [C] Crouch</div>
+          )}
+          {/* Dynamic CS2/PUBG crosshair honoring custom MySQL Settings */}
+          {!sniperScoped && (
+            <div
+              className={`crosshair ${arenaState.ads ? 'ads' : ''} ${hitFlash ? 'hit' : ''}`}
+              style={{
+                ['--gap' as string]: `${userSettings ? Math.max(2, userSettings.crosshairGap + (spreadPx - 10) * 0.6) : spreadPx}px`,
+                ['--ch-col' as string]: userSettings?.crosshairColor || '#fde047',
+                ['--ch-sz' as string]: `${userSettings?.crosshairSize ?? 8}px`
+              }}
+              aria-hidden="true"
+            >
+              <i style={{ background: hitFlash ? '#ef4444' : arenaState.ads ? '#38bdf8' : (userSettings?.crosshairColor || '#fde047') }} />
+              <i style={{ background: hitFlash ? '#ef4444' : arenaState.ads ? '#38bdf8' : (userSettings?.crosshairColor || '#fde047') }} />
+              <i style={{ background: hitFlash ? '#ef4444' : arenaState.ads ? '#38bdf8' : (userSettings?.crosshairColor || '#fde047') }} />
+              <i style={{ background: hitFlash ? '#ef4444' : arenaState.ads ? '#38bdf8' : (userSettings?.crosshairColor || '#fde047') }} />
+              {userSettings?.crosshairDot && <span className="ch-dot" style={{ background: userSettings.crosshairColor }} />}
+              {(hitFlash || killFlash) && <span className={`hitmark ${killFlash ? 'kill' : ''}`}>✕</span>}
+            </div>
+          )}
+
+          {/* Circular Tactical Radar */}
+          <div className="tactical-radar" aria-label="Tactical radar">
+            <i className="tr-ring" />
+            <span className="tr-me" />
+            {arenaState.radarBlips.map((bl, idx) => {
+              const rx = bl.x - state.playerX;
+              const rz = bl.z - state.playerZ;
+              const cos = Math.cos(state.playerYaw);
+              const sin = Math.sin(state.playerYaw);
+              const lx = Math.max(-44, Math.min(44, (rx * cos - rz * sin) * 0.62));
+              const lz = Math.max(-44, Math.min(44, (rx * sin + rz * cos) * 0.62));
+              return (
+                <em
+                  key={idx}
+                  className={`tr-blip ${bl.kind}`}
+                  style={{ transform: `translate(${lx}px, ${lz}px)` }}
+                />
+              );
+            })}
+          </div>
+
+          {/* Kill Streak Announcement Banner */}
+          {arenaState.streakBanner && nowSec - arenaState.streakBanner.ts < 2.2 && (
+            <div className="streak-banner">
+              <strong>{arenaState.streakBanner.label}</strong>
+              <small>{arenaState.streakBanner.sub}</small>
+            </div>
+          )}
+
+          {/* Squad Scoreboard + BR Alive/Zone Timer + Real FPS/RTT */}
+          <div className="arena-score">
+            {gameModeManager.matchMode === 'arcade' ? (
+              <>
+                <span className="sc-a">ALPHA {arenaState.alphaScore}/{arenaState.targetScore}</span>
+                <span className="sc-vs">
+                  {Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.fps} FPS · {mpOnline ? `${arenaState.pingMs} ms` : 'Local'}
+                </span>
+                <span className="sc-b">BRAVO {arenaState.bravoScore}/{arenaState.targetScore}</span>
+              </>
+            ) : (
+              <>
+                <span className="sc-a">{gameModeManager.matchMode.toUpperCase()}</span>
+                <span className="sc-vs">
+                  {gameModeManager.phase === 'staging'
+                    ? `WARM-UP ${Math.ceil(gameModeManager.phaseTimer)}s`
+                    : gameModeManager.phase === 'plane'
+                      ? 'CARGO PLANE DROP'
+                      : gameModeManager.phase === 'parachute'
+                        ? 'PARACHUTING'
+                        : `ZONE ${gameModeManager.zoneIdx + 1} (${gameModeManager.zoneState.toUpperCase()}) ${Math.max(0, Math.ceil(gameModeManager.zonePhaseLeft))}s`}
+                  {' · '}{arenaState.fps} FPS
+                </span>
+                <span className="sc-b">ALIVE {gameModeManager.aliveCount}</span>
+              </>
+            )}
+          </div>
+
+          {gameModeManager.inBlueZone && (
+            <div className="zone-warn">OUTSIDE SAFE ZONE — TAKING BLUE ZONE DAMAGE!</div>
+          )}
+          {gameModeManager.redActive && (
+            <div className="red-warn">RED ZONE ARTILLERY INCOMING ({Math.ceil(gameModeManager.redTimer)}s)</div>
+          )}
+          {arenaState.radioCallout && nowSec - arenaState.radioCallout.ts < 3.0 && (
+            <div className="radio-callout">{arenaState.radioCallout.text}</div>
+          )}
+
+          {/* Vicinity Death Box Loot UI ([F] / [Tab]) */}
+          {arenaState.lootOpen && arenaState.nearDeathBox && (
+            <div className="loot-drawer">
+              <div className="ld-head">
+                <b>{arenaState.nearDeathBox.ownerName}&apos;s Death Box</b>
+                <button type="button" onClick={() => { arenaState.lootOpen = false; arenaTick((n) => n + 1); }}>✕</button>
+              </div>
+              {arenaState.nearDeathBox.items.map((it: DeathBoxItem) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  className="ld-item"
+                  onClick={() => {
+                    if (it.kind === 'weapon' && typeof it.weaponIdx === 'number') {
+                      arenaState.weaponIdx = it.weaponIdx;
+                      arenaState.ammo[it.weaponIdx] = ARENA_WEAPONS[it.weaponIdx].magSize;
+                    } else if (it.kind === 'ammo') {
+                      arenaState.ammo[arenaState.weaponIdx] = ARENA_WEAPONS[arenaState.weaponIdx].magSize;
+                    } else if (it.kind === 'medkit') arenaState.medkits += it.qty;
+                    else if (it.kind === 'grenade') arenaState.grenades += it.qty;
+                    else if (it.kind === 'armor') arenaState.armor = Math.min(100, arenaState.armor + it.qty);
+                    arenaState.nearDeathBox!.items = arenaState.nearDeathBox!.items.filter((x) => x.id !== it.id);
+                    if (arenaState.nearDeathBox!.items.length === 0) arenaState.lootOpen = false;
+                    arenaTick((n) => n + 1);
+                  }}
+                >
+                  <span>{it.label}</span>
+                  <b>TAKE ×{it.qty}</b>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Post-Match XP / RP Summary Modal synced to MySQL */}
+          {postMatch && (
+            <div className="respawn-overlay" style={{ pointerEvents: 'auto', zIndex: 270 }}>
+              <div className="mvp-board">
+                <span className="cs-badge">{postMatch.syncedToCloud ? 'SYNCED TO MYSQL CLOUD' : 'SAVED LOCALLY (GUEST)'}</span>
+                <h2>{postMatch.placement === 1 ? 'WINNER CHICKEN DINNER!' : `MATCH COMPLETE · #${postMatch.placement}/${postMatch.totalPlayers}`}</h2>
+                <div className="pm-grid">
+                  <div><small>KILLS</small><b>{postMatch.kills}</b></div>
+                  <div><small>HEADSHOTS</small><b>{postMatch.headshots}</b></div>
+                  <div><small>DAMAGE</small><b>{postMatch.damage}</b></div>
+                  <div><small>RP DELTA</small><b style={{ color: postMatch.rpDelta >= 0 ? '#4ade80' : '#f87171' }}>{postMatch.rpDelta >= 0 ? `+${postMatch.rpDelta}` : postMatch.rpDelta}</b></div>
+                  <div><small>XP EARNED</small><b style={{ color: '#38bdf8' }}>+{postMatch.xpEarned}</b></div>
+                  <div><small>BP CASH</small><b style={{ color: '#fde047' }}>+{postMatch.bpEarned}</b></div>
+                </div>
+                <p style={{ textAlign: 'center', fontSize: 13, color: '#cbd5e1', marginTop: 10 }}>
+                  Current Rank: <b>{postMatch.rankTier}</b> ({postMatch.rankPoints} RP)
+                </p>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14 }}>
+                  <button type="button" className="tdm-start" onClick={() => { onClosePostMatch?.(); onArenaRematch?.(); }}>Return to Lobby</button>
+                  <button type="button" className="tdm-exit" onClick={() => { onClosePostMatch?.(); onSelectMode('Free Ride'); }}>Back to City</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Live MVP Scoreboard (Tab or Match End) */}
+          {showScoreboard && (
+            <div className="respawn-overlay" style={{ pointerEvents: 'auto' }}>
+              <div className="mvp-board">
+                <h2>
+                  {arenaState.alphaScore >= arenaState.targetScore
+                    ? 'ALPHA SQUAD VICTORY!'
+                    : arenaState.bravoScore >= arenaState.targetScore
+                      ? 'BRAVO SQUAD VICTORY!'
+                      : 'MATCH SCOREBOARD'}
+                </h2>
+                <table>
+                  <thead>
+                    <tr><th>PLAYER</th><th>TEAM</th><th>K</th><th>D</th><th>HS</th><th>DMG</th></tr>
+                  </thead>
+                  <tbody>
+                    {arenaState.scoreboardRows.map((row, idx) => (
+                      <tr key={idx} className={row.isYou ? 'you' : ''}>
+                        <td>{idx === 0 ? '★ ' : ''}{row.name}</td>
+                        <td className={row.team}>{row.team.toUpperCase()}</td>
+                        <td>{row.kills}</td>
+                        <td>{row.deaths}</td>
+                        <td>{row.headshots}</td>
+                        <td>{row.damage}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {(arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) && (
+                  <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14 }}>
+                    <button type="button" className="tdm-start" onClick={() => onArenaRematch?.()}>Play Again</button>
+                    <button type="button" className="tdm-exit" onClick={() => onSelectMode('Free Ride')}>Back to City</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {arenaState.lastPopup && nowSec - arenaState.lastPopup.ts < 0.7 && (
             <div className={`dmg-popup ${arenaState.lastPopup.zone}`}>{arenaState.lastPopup.label}</div>
           )}
@@ -324,23 +645,134 @@ export function HUD({
             </div>
           )}
 
-          {/* Bottom Weapon Slots Bar */}
+          {/* Tactical Utility, Radio Quick-Commands & Buy Strip */}
+          <div className="util-bar">
+            <button type="button" onClick={() => onOpenBuyMenu?.()}><kbd>F2</kbd> Buy</button>
+            <button type="button" className="view-btn" onClick={() => { arenaState.fpv = !arenaState.fpv; arenaTick((n) => n + 1); }}><kbd>P</kbd> {arenaState.fpv ? 'FPV' : 'TPS'}</button>
+            <button type="button" onClick={() => setKeybindsOpen((v) => !v)}><kbd>F1</kbd> Keys</button>
+            <button type="button" onClick={() => { arenaState.radioCallout = { text: 'RADIO: "Enemy spotted ahead!"', ts: performance.now() / 1000 }; radioEngine.gunshot('knife'); arenaTick((n) => n + 1); }}>Ping</button>
+            <span><kbd>G</kbd> Frag ×{arenaState.grenades}</span>
+            <span><kbd>X</kbd> Flash ×{arenaState.flashbangs}</span>
+            <span><kbd>H</kbd> Med ×{arenaState.medkits}</span>
+            <span className={arenaState.stance !== 'stand' ? 'on' : ''}><kbd>C/Z</kbd> {arenaState.stance.toUpperCase()}</span>
+          </div>
+
+          {keybindsOpen && (
+            <div className="buy-backdrop" onClick={() => setKeybindsOpen(false)} style={{ zIndex: 250 }}>
+              <div style={{ position: 'relative', maxWidth: 'min(980px, 94vw)' }} onClick={(e) => e.stopPropagation()}>
+                <img
+                  src="/assets/arena/keybinds_overlay.jpg"
+                  alt="Tactical Controls & Keybinds Diagram"
+                  style={{ width: '100%', borderRadius: 12, border: '1px solid rgba(255,255,255,0.22)', display: 'block', boxShadow: '0 28px 80px rgba(0,0,0,0.85)' }}
+                />
+                <button
+                  type="button"
+                  className="tdm-exit"
+                  style={{ position: 'absolute', top: 12, right: 12, background: 'rgba(15,23,42,0.9)' }}
+                  onClick={() => setKeybindsOpen(false)}
+                >
+                  Close [F1 / Esc]
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Crisp CS2 Bottom-Right Ammo, Fire Mode & Weapon Readout */}
+          <div className="cs-ammo">
+            <small>{activeWeapon.label.toUpperCase()} · <span style={{ color: '#fde047' }}>{arenaState.fireMode.toUpperCase()} [B]</span></small>
+            <strong>
+              {activeWeapon.id === 'knife' ? 'MELEE' : arenaState.reloading ? 'RLD' : arenaState.ammo[arenaState.weaponIdx]}
+              {activeWeapon.id !== 'knife' && <span> / {activeWeapon.magSize}</span>}
+            </strong>
+          </div>
+
+          {/* Bottom Weapon Slots Bar (1..5 incl. Knife) */}
           <div className="weapon-bar">
             {ARENA_WEAPONS.map((w, i) => (
               <div key={w.id} className={`w-slot ${arenaState.weaponIdx === i ? 'active' : ''}`}>
                 <kbd>{w.key}</kbd>
                 <span>{w.label}</span>
-                <b>{arenaState.reloading && arenaState.weaponIdx === i ? 'RELOAD...' : `${arenaState.ammo[i]}/${w.magSize}`}</b>
+                <b>{w.id === 'knife' ? 'MELEE' : arenaState.reloading && arenaState.weaponIdx === i ? 'RELOAD...' : `${arenaState.ammo[i]}/${w.magSize}`}</b>
               </div>
             ))}
           </div>
+        </>
+      )}
+
+      {/* GTA Vice City Overlays: Wanted Stars, Mission Tracker, Passed/Failed Banner & Radio */}
+      {state.gameMode === 'Vice City' && (
+        <>
+          <div className="wanted-stars" aria-label={`Wanted level ${state.wantedStars} stars`}>
+            {[1, 2, 3, 4, 5].map((st) => (
+              <span key={st} className={st <= state.wantedStars ? 'lit' : ''}>★</span>
+            ))}
+            {state.wantedStars > 0 && <small>HEAT {Math.ceil(viceState.heatSec)}s</small>}
+          </div>
+
+          <div className="vice-panel">
+            <button type="button" className="vice-btn" onClick={() => onOpenMissions?.()}>
+              <kbd>Q</kbd> Missions ({viceState.completedIds.size}/6)
+            </button>
+            <div className="vice-radio">
+              <span>♫</span>
+              {RADIO_STATIONS.map((r) => {
+                const short = r.id === 'off' ? 'Off' : r.id === 'vice86' ? 'Synth' : r.id === 'ktmfm' ? 'KTM' : 'Chill';
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={viceState.radioStation === r.id ? 'active' : ''}
+                    onClick={() => {
+                      viceState.radioStation = r.id;
+                      radioEngine.setStation(r.id);
+                      arenaTick((n) => n + 1);
+                    }}
+                  >
+                    {short}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {viceState.bustedMeter > 4 && (
+            <div className="busted-meter">
+              <b>BUSTED</b>
+              <div><i style={{ width: `${Math.min(100, viceState.bustedMeter)}%` }} /></div>
+            </div>
+          )}
+
+          {viceState.activeMissionId && (
+            <div className="mission-tracker">
+              <div className="mt-head">
+                <b>{viceState.objectiveLabel}</b>
+                <span className={viceState.timeLeftSec < 15 ? 'low' : ''}>{Math.max(0, Math.ceil(viceState.timeLeftSec))}s</span>
+              </div>
+              <div className="mt-progress">
+                <i style={{ width: `${Math.max(4, Math.min(100, ((viceState.stageIdx + 1) / Math.max(1, viceState.stageTotal)) * 100))}%` }} />
+              </div>
+              <small>
+                {viceState.enemiesLeft > 0
+                  ? `Targets left: ${viceState.enemiesLeft} · [LMB] Shoot or ram!`
+                  : `Stage ${viceState.stageIdx + 1}/${Math.max(1, viceState.stageTotal)} · ${Math.round(Math.hypot(viceState.objectiveX - state.playerX, viceState.objectiveZ - state.playerZ))} m ${cardinalLabel(viceState.objectiveX - state.playerX, viceState.objectiveZ - state.playerZ)} (Follow GPS)`}
+              </small>
+            </div>
+          )}
+
+          {viceBanner && (
+            <div className={`vice-banner ${viceBanner.kind}`}>
+              <h2>{viceBanner.title}</h2>
+              <p>{viceBanner.subtitle}</p>
+              {viceBanner.reward && <b>{viceBanner.reward}</b>}
+            </div>
+          )}
         </>
       )}
       {state.gameMode === 'Helicopter' && (
         <div className="toast" role="status">Helicopter: W/S Move · A/D Turn · Space Ascend · Shift Descend</div>
       )}
       <div className="pins-layer" aria-hidden="true">
-        {pins.map((p) => (
+        {state.gameMode !== 'Battle Arena' && pins.map((p) => (
           <div key={p.id} className={`lm-pin ${p.id === state.targetId ? 'target' : ''}`} style={{ transform: `translate(${p.sx}px, ${p.sy}px) translate(-50%, -100%)` }}>
             <b>{p.name}</b>
             <span>{p.dist} m</span>
@@ -353,6 +785,12 @@ export function HUD({
         <div className="rider-bars">
           <div className="bar-row"><span>Health</span><b>{state.hp}%</b></div>
           <div className="bar"><i className={state.hp < 35 ? 'low' : 'hp'} style={{ width: `${state.hp}%` }} /></div>
+          {state.gameMode === 'Battle Arena' && (
+            <>
+              <div className="bar-row"><span>Armor {arenaState.helmet ? '+ Helm' : ''}</span><b>{state.armor}%</b></div>
+              <div className="bar thin"><i className="armor" style={{ width: `${state.armor}%` }} /></div>
+            </>
+          )}
           <div className="bar-row"><span>XP</span><b>{state.xp % 200} / 200</b></div>
           <div className="bar thin"><i className="xp" style={{ width: `${(state.xp % 200) / 2}%` }} /></div>
         </div>
@@ -363,15 +801,15 @@ export function HUD({
       </section>
 
       <section className="heading">
-        <Compass yaw={state.playerYaw} x={state.playerX} z={state.playerZ} targetId={state.targetId} />
-        <p><b>{target.name}</b> {state.targetDist} m</p>
+        <Compass yaw={state.playerYaw} x={state.playerX} z={state.playerZ} targetId={state.gameMode === 'Battle Arena' ? '' : state.targetId} />
+        {state.gameMode !== 'Battle Arena' && <p><b>{target.name}</b> {state.targetDist} m</p>}
         {state.gameMode === 'Checkpoint Race' && (
           <div className="race">
             <span>Gate <b>{state.checkpointIdx + 1}/{state.checkpointTotal}</b></span>
             <strong>{clock(state.raceTimer)}</strong>
           </div>
         )}
-        {state.toast && <div className="toast" role="status">{state.toast}</div>}
+        {state.toast && state.gameMode !== 'Battle Arena' && <div className="toast" role="status">{state.toast}</div>}
       </section>
 
       <nav className="tools" aria-label="Ride controls">
@@ -445,9 +883,9 @@ export function HUD({
             </label>
           </div>
           <div className="field">
-            <h4>More controls</h4>
+            <h4>Mouse &amp; Keyboard Controls</h4>
             <dl className="controls">
-              {([['Shift', 'Full throttle'], ['Space', 'Lock rear wheel'], ['Z', 'Signal left'], ['X', 'Signal right'], ['H', 'Horn'], ['E', 'Get on or off'], ['V', 'Hazard lights'], ['I', 'Engine on or off'], ['L', 'Headlight'], ['N', 'Namaste'], ['J', 'Punch'], ['K', 'Kick']] as const).map(([k, what]) => (
+              {([['Mouse / Drag', '360° look & aim'], ['Scroll Wheel', 'Zoom camera in/out'], ['Mid-Click', 'Reset camera'], ['Tab', 'Lock / unlock mouse'], ['Alt', 'Free-look orbit'], ['U', 'Mouse steering ON/OFF'], ['Shift', 'Full throttle / Sprint'], ['Space', 'Handbrake / Jump'], ['Z / X / V', 'Signals / Hazard'], ['H', 'Horn'], ['E', 'Mount / Dismount'], ['I / L', 'Engine / Headlight'], ['J / K', 'Punch / Kick'], ['Q / Y', 'Missions / Radio (Vice)']] as const).map(([k, what]) => (
                 <div key={k}><dt><kbd>{k}</kbd></dt><dd>{what}</dd></div>
               ))}
             </dl>
@@ -457,13 +895,15 @@ export function HUD({
       )}
 
       <TouchControls />
-      <section className="place" style={{ pointerEvents: 'auto', cursor: 'pointer' }} onClick={() => setMapOpen(true)} title="Click to open interactive map & Live GPS">
-        <MiniMap roads={roads} x={state.playerX} z={state.playerZ} yaw={state.playerYaw} targetId={state.targetId} />
-        <div className="place-name">
-          <b>{state.areaName}</b>
-          <span>{city.name} · Tap map for GPS</span>
-        </div>
-      </section>
+      {state.gameMode !== 'Battle Arena' && (
+        <section className="place" style={{ pointerEvents: 'auto', cursor: 'pointer' }} onClick={() => setMapOpen(true)} title="Click to open interactive map & Live GPS">
+          <MiniMap roads={roads} x={state.playerX} z={state.playerZ} yaw={state.playerYaw} targetId={state.targetId} isVice={state.gameMode === 'Vice City'} />
+          <div className="place-name">
+            <b>{state.areaName}</b>
+            <span>{city.name} · Tap map for GPS</span>
+          </div>
+        </section>
+      )}
       {mapOpen && (
         <InteractiveMap
           roads={roads}
@@ -478,58 +918,72 @@ export function HUD({
         />
       )}
 
-      <section className="center-low">
-        {state.nearTempleFast && (
-          <div className="caption"><b lang="ne">मन्दिर अगाडि यसरी चलाउने?</b><span>Riding like that in front of a temple?</span></div>
-        )}
-        {actions.length > 0 && (
-          <div className="prompt">{actions.map((m) => <span key={m[1]}><kbd>{m[1]}</kbd>{m[2]}</span>)}</div>
-        )}
-        <div className="keys">
-          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>{state.mounted ? 'Ride' : 'Walk'}</span>
-          <span><kbd>E</kbd>{state.mounted ? 'Get off' : 'Get on'}</span>
-          {state.mounted ? (
-            <>
-              <span><kbd>Shift</kbd>Full throttle</span>
-              <span><kbd>Space</kbd>Skid</span>
-              <span><kbd>Z</kbd><kbd>X</kbd>Signal</span>
-              <span><kbd>H</kbd>Horn</span>
-            </>
-          ) : (
-            <>
-              <span><kbd>Shift</kbd>Run</span>
-              <span><kbd>J</kbd>Punch</span>
-              <span><kbd>K</kbd>Kick</span>
-            </>
+      {state.gameMode !== 'Battle Arena' && (
+        <section className="center-low">
+          {state.nearTempleFast && (
+            <div className="caption"><b lang="ne">मन्दिर अगाडि यसरी चलाउने?</b><span>Riding like that in front of a temple?</span></div>
           )}
-        </div>
-      </section>
-
-      <section className="right-low">
-        <div className="chat">
-          <div className="chat-log" aria-live="polite">
-            {chatLog.map((m) => (
-              <p key={m.id} style={{ opacity: m.clarity }}><b>{m.name}</b> <small>{m.dist > 0 ? `${m.dist} m` : 'you'}</small> {m.text}</p>
-            ))}
+          {actions.length > 0 && (
+            <div className="prompt">{actions.map((m) => <span key={m[1]}><kbd>{m[1]}</kbd>{m[2]}</span>)}</div>
+          )}
+          <div className="keys">
+            <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>{state.mounted ? 'Ride' : 'Walk'}</span>
+            <span><kbd>E</kbd>{state.mounted ? 'Get off' : 'Get on'}</span>
+            {state.mounted ? (
+              <>
+                <span><kbd>Shift</kbd>Full throttle</span>
+                <span><kbd>Space</kbd>Skid</span>
+                <span><kbd>Z</kbd><kbd>X</kbd>Signal</span>
+                <span><kbd>H</kbd>Horn</span>
+                <span><kbd>Tab</kbd>Mouse Look</span>
+                <span><kbd>U</kbd>Mouse Steer</span>
+                {state.gameMode === 'Vice City' && (
+                  <>
+                    <span><kbd>Q</kbd>Missions</span>
+                    <span><kbd>Y</kbd>Radio</span>
+                    <span><kbd>F</kbd>Buy</span>
+                    <span><kbd>LMB</kbd>Shoot</span>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span><kbd>Shift</kbd>Run</span>
+                <span><kbd>J</kbd>Punch</span>
+                <span><kbd>K</kbd>Kick</span>
+              </>
+            )}
           </div>
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            const txt = chat.trim();
-            if (txt) onSendChat(txt);
-            setChat('');
-            (document.activeElement as HTMLElement | null)?.blur();
-          }}>
-            <input value={chat} maxLength={140} aria-label="Message riders nearby" placeholder="Talk to riders within 45 m" onChange={(e) => setChat(e.target.value)} />
-            <button
-              type="button" className={state.micActive ? 'live' : ''} aria-label="Hold to talk"
-              onMouseDown={onStartVoice} onMouseUp={onStopVoice} onMouseLeave={() => { if (state.micActive) onStopVoice(); }}
-              onTouchStart={onStartVoice} onTouchEnd={onStopVoice}
-            ><Icon name="mic" /></button>
-            <button type="submit" aria-label="Send message"><Icon name="send" /></button>
-          </form>
-        </div>
-        <Gauge kmh={state.speedKmh} rpm={state.rpm} gear={state.gear} mounted={state.mounted} fuel={state.fuel} engineOn={state.engineOn} indicator={state.indicator} />
-      </section>
+        </section>
+      )}
+
+      {state.gameMode !== 'Battle Arena' && (
+        <section className="right-low">
+          <div className="chat">
+            <div className="chat-log" aria-live="polite">
+              {chatLog.map((m) => (
+                <p key={m.id} style={{ opacity: m.clarity }}><b>{m.name}</b> <small>{m.dist > 0 ? `${m.dist} m` : 'you'}</small> {m.text}</p>
+              ))}
+            </div>
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              const txt = chat.trim();
+              if (txt) onSendChat(txt);
+              setChat('');
+              (document.activeElement as HTMLElement | null)?.blur();
+            }}>
+              <input value={chat} maxLength={140} aria-label="Message riders nearby" placeholder="Talk to riders within 45 m" onChange={(e) => setChat(e.target.value)} />
+              <button
+                type="button" className={state.micActive ? 'live' : ''} aria-label="Hold to talk"
+                onMouseDown={onStartVoice} onMouseUp={onStopVoice} onMouseLeave={() => { if (state.micActive) onStopVoice(); }}
+                onTouchStart={onStartVoice} onTouchEnd={onStopVoice}
+              ><Icon name="mic" /></button>
+              <button type="submit" aria-label="Send message"><Icon name="send" /></button>
+            </form>
+          </div>
+          <Gauge kmh={state.speedKmh} rpm={state.rpm} gear={state.gear} mounted={state.mounted} fuel={state.fuel} engineOn={state.engineOn} indicator={state.indicator} />
+        </section>
+      )}
     </div>
   );
 }

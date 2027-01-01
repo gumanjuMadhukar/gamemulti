@@ -16,9 +16,11 @@ export interface SaveProgress {
   bikeColor: string;
   /** Litres in the tank */
   fuel: number;
+  completedMissions: string[];
+  bestArenaKills: number;
 }
 
-const KEY = 'yatra.kathmandu.save.v1';
+const KEY = 'empire.rule.save.v1';
 
 export const DEFAULT_SAVE: SaveProgress = {
   npr: 500,
@@ -34,7 +36,9 @@ export const DEFAULT_SAVE: SaveProgress = {
   engineLevel: 1,
   gripLevel: 1,
   bikeColor: '#14532d',
-  fuel: 9
+  fuel: 9,
+  completedMissions: [],
+  bestArenaKills: 0
 };
 
 export function loadProgress(): SaveProgress {

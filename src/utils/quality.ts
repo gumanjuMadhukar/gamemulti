@@ -19,7 +19,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
   high: { label: 'Cinematic', dpr: [1, 1.75], shadowSize: 4096, shadowRange: 70, ao: true, smaa: true, bloom: true, pedestrians: 12, vehicles: 12, anisotropy: 16 }
 };
 
-const KEY = 'yatra-quality';
+const KEY = 'empire-rule-quality';
 
 /** Saved choice first, otherwise a guess from the GPU name (integrated GPUs start on Performance). */
 export function initialQuality(): QualityLevel {

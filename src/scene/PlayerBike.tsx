@@ -3,7 +3,9 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { RigidBody, CuboidCollider, RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
-import { arenaState } from '../utils/arenaState';
+import { arenaCoverHits, arenaState } from '../utils/arenaState';
+import { gameModeManager } from '../utils/gameModeManager';
+import { viceState } from '../utils/viceState';
 import { emitActionImpulse, playerMotion } from '../utils/physicsEvents';
 import { FUEL_PRICE, getFloorHeight, HOME_BOUNDS, LANDMARKS, SOCIAL_SPOTS } from '../data/kathmandu';
 import { stepBike, TANK_LITRES } from '../utils/bikeSim';
@@ -170,8 +172,16 @@ export const PlayerBike = memo(function PlayerBike({
   const attackTimer = useRef(0);
   const sitting = useRef(false);
   const camOrbitYaw = useRef(0);
+  const camZoom = useRef(1.0); // Mouse wheel zoom multiplier (0.55x..1.9x)
+  const lastLookAt = useRef(0); // Idle grace timestamp before auto-recentering behind bike
+  const mouseSteer = useRef(false); // [U] toggles steering bike toward mouse heading
   const dragging = useRef(false);
+  const dragButton = useRef(0);
   const lastMouseX = useRef(0);
+  const jumpY = useRef(0);
+  const jumpVel = useRef(0);
+  const velXZ = useRef({ vx: 0, vz: 0 });
+  const leanSmooth = useRef(0);
   const homeRef = useRef(homeState);
   homeRef.current = homeState;
 
@@ -286,6 +296,10 @@ export const PlayerBike = memo(function PlayerBike({
         if (sitting.current) sitting.current = false;
       }
       if (k === 'tab') {
+        if (arenaState.active) {
+          e.preventDefault();
+          return;
+        }
         e.preventDefault();
         const canvas = document.querySelector('canvas');
         if (document.pointerLockElement) document.exitPointerLock();
@@ -331,7 +345,7 @@ export const PlayerBike = memo(function PlayerBike({
               : 'Stood up from the cushion'
           );
         } else if (hit.id === 'cityService') {
-          window.dispatchEvent(new CustomEvent('yatra:city-interact', { detail: { key: 'f', x: pos.current.x, z: pos.current.z } }));
+          window.dispatchEvent(new CustomEvent('empire:city-interact', { detail: { key: 'f', x: pos.current.x, z: pos.current.z } }));
         }
       }
       if (k === 'g') {
@@ -343,7 +357,7 @@ export const PlayerBike = memo(function PlayerBike({
           soundEngine.chime(620);
           onToast('Aama: "काठमाडौँ कस्तो लाग्यो? घरमै आराम गर!" (How do you like Kathmandu? Make yourself at home!)');
         } else if (hit.id === 'cityService') {
-          window.dispatchEvent(new CustomEvent('yatra:city-interact', { detail: { key: 'g', x: pos.current.x, z: pos.current.z } }));
+          window.dispatchEvent(new CustomEvent('empire:city-interact', { detail: { key: 'g', x: pos.current.x, z: pos.current.z } }));
         }
       }
       if (k === 'k') {
@@ -383,68 +397,94 @@ export const PlayerBike = memo(function PlayerBike({
       keys.current[e.key.toLowerCase()] = false;
     };
     // Key-up events never arrive once the window has lost focus
-    const releaseAll = () => { keys.current = {}; };
+    const releaseAll = () => { keys.current = {}; dragging.current = false; };
     const lastMouseY = { current: 0 };
     let hasHoverPos = false;
     const onMouseDown = (e: MouseEvent) => {
       if ((e.target as HTMLElement)?.tagName !== 'CANVAS') return;
-      if (arenaState.active && e.button === 0 && !document.pointerLockElement) {
-        (e.target as HTMLCanvasElement).requestPointerLock?.();
-      }
       if (e.button === 0) {
+        if (!document.pointerLockElement && !arenaState.buyMenuOpen && !arenaState.lootOpen && !viceState.missionBoardOpen) {
+          // Request Pointer Lock on canvas click in ALL modes for silky 360° mouse look!
+          try { (e.target as HTMLCanvasElement).requestPointerLock?.(); } catch {}
+        }
         dragging.current = true;
+        dragButton.current = 0;
         lastMouseX.current = e.clientX;
         lastMouseY.current = e.clientY;
+        lastLookAt.current = performance.now() / 1000;
       } else if (e.button === 2) {
         if (arenaState.active) return; // Right-click is ADS zoom in Battle Arena
-        attackRef.current = 'kick';
-        attackTimer.current = 0.42;
-        emitActionImpulse({
-          kind: 'kick',
-          x: pos.current.x,
-          y: floorY.current + 0.6,
-          z: pos.current.z,
-          dirX: -Math.sin(yaw.current),
-          dirZ: -Math.cos(yaw.current),
-          strength: 26,
-          range: 3.4
-        });
-        onAttack('kick');
-      }
-    };
-    const onMouseMove = (e: MouseEvent) => {
-      const ySign = arenaState.invertY ? 1 : -1;
-      const sens = 0.0028 * arenaState.sensitivity * (arenaState.ads ? 0.55 : 1);
-      if (document.pointerLockElement) {
-        arenaState.pointerLocked = true;
-        yaw.current -= e.movementX * sens;
-        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + e.movementY * sens * ySign, -0.58, 0.58);
-        return;
-      }
-      arenaState.pointerLocked = false;
-      // Smooth direct hover-look in Battle Arena even without pointer lock
-      if (arenaState.active && activeRef.current) {
-        if (!hasHoverPos) {
-          hasHoverPos = true;
-          lastMouseX.current = e.clientX;
-          lastMouseY.current = e.clientY;
-          return;
-        }
-        const dx = e.clientX - lastMouseX.current;
-        const dy = e.clientY - lastMouseY.current;
+        dragging.current = true;
+        dragButton.current = 2;
         lastMouseX.current = e.clientX;
         lastMouseY.current = e.clientY;
-        yaw.current -= dx * sens * 0.9;
-        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + dy * sens * 0.85 * ySign, -0.58, 0.58);
+        lastLookAt.current = performance.now() / 1000;
+      } else if (e.button === 1) {
+        e.preventDefault();
+        // Middle-click resets camera smoothly straight ahead behind rider/bike
+        camOrbitYaw.current = 0;
+        arenaState.aimPitch = 0;
+        camZoom.current = 1.0;
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement)?.tagName !== 'CANVAS' || !activeRef.current) return;
+      e.preventDefault();
+      camZoom.current = THREE.MathUtils.clamp(camZoom.current + e.deltaY * 0.0009, 0.52, 1.9);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (!activeRef.current || arenaState.buyMenuOpen || arenaState.lootOpen || viceState.missionBoardOpen) return;
+      const nowSec = performance.now() / 1000;
+      const ySign = arenaState.invertY ? 1 : -1;
+      const sens = 0.0026 * arenaState.sensitivity * (arenaState.ads ? 0.52 : 1);
+
+      if (document.pointerLockElement) {
+        arenaState.pointerLocked = true;
+        const mx = Math.max(-80, Math.min(80, e.movementX));
+        const my = Math.max(-80, Math.min(80, e.movementY));
+        if (Math.abs(mx) > 0 || Math.abs(my) > 0) lastLookAt.current = nowSec;
+
+        if (arenaState.freeLookActive) {
+          arenaState.freeLookYaw = THREE.MathUtils.clamp(arenaState.freeLookYaw - mx * sens, -2.8, 2.8);
+          camOrbitYaw.current = THREE.MathUtils.clamp(camOrbitYaw.current - mx * sens * 1.1, -Math.PI, Math.PI);
+        } else if (mounted.current && !arenaState.active) {
+          // Riding bike: mouse orbits freely 360° around the bike (and steers if [U] Mouse-Steer is ON)
+          camOrbitYaw.current -= mx * sens * 1.15;
+          if (camOrbitYaw.current > Math.PI) camOrbitYaw.current -= Math.PI * 2;
+          if (camOrbitYaw.current < -Math.PI) camOrbitYaw.current += Math.PI * 2;
+        } else {
+          // On foot (City / Vice City / Battle Arena): mouse directly turns character heading!
+          yaw.current -= mx * sens;
+        }
+        arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + my * sens * ySign, -0.58, 0.62);
         return;
       }
-      if (!dragging.current) return;
-      const dx = e.clientX - lastMouseX.current;
-      const dy = e.clientY - lastMouseY.current;
+
+      arenaState.pointerLocked = false;
+      if (!hasHoverPos) {
+        hasHoverPos = true;
+        lastMouseX.current = e.clientX;
+        lastMouseY.current = e.clientY;
+        return;
+      }
+      const dx = Math.max(-60, Math.min(60, e.clientX - lastMouseX.current));
+      const dy = Math.max(-45, Math.min(45, e.clientY - lastMouseY.current));
       lastMouseX.current = e.clientX;
       lastMouseY.current = e.clientY;
-      camOrbitYaw.current -= dx * 0.006;
-      arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + dy * 0.003 * ySign, -0.35, 0.45);
+
+      // In Battle Arena allow smooth unlocked aiming; in City/Vice allow drag (left or right button!)
+      const shouldLook = dragging.current || (arenaState.active && !arenaState.buyMenuOpen && !arenaState.lootOpen);
+      if (!shouldLook) return;
+      lastLookAt.current = nowSec;
+
+      if (mounted.current && !arenaState.active) {
+        camOrbitYaw.current -= dx * sens * 1.55;
+        if (camOrbitYaw.current > Math.PI) camOrbitYaw.current -= Math.PI * 2;
+        if (camOrbitYaw.current < -Math.PI) camOrbitYaw.current += Math.PI * 2;
+      } else {
+        yaw.current -= dx * sens * (dragging.current ? 1.45 : 0.95);
+      }
+      arenaState.aimPitch = THREE.MathUtils.clamp(arenaState.aimPitch + dy * sens * (dragging.current ? 1.25 : 0.85) * ySign, -0.55, 0.58);
     };
     const onPointerLockChange = () => {
       arenaState.pointerLocked = !!document.pointerLockElement;
@@ -457,32 +497,57 @@ export const PlayerBike = memo(function PlayerBike({
     const onContext = (e: MouseEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'CANVAS') e.preventDefault();
     };
+    const onKeyExtra = (e: KeyboardEvent) => {
+      if (!activeRef.current || isTyping(e)) return;
+      const lk = e.key.toLowerCase();
+      if (lk === 'u' && !arenaState.active) {
+        mouseSteer.current = !mouseSteer.current;
+        onToast(`Mouse Steering: ${mouseSteer.current ? 'ON (bike follows camera!)' : 'OFF (free look)'}`);
+      }
+      if (lk === 'alt') {
+        e.preventDefault();
+        arenaState.freeLookActive = true;
+      }
+    };
+    const onKeyUpExtra = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === 'alt') arenaState.freeLookActive = false;
+    };
     const onTeleport = (e: Event) => {
-      const { x, z } = (e as CustomEvent<{ x: number; z: number }>).detail;
+      const { x, z, yaw: nextYaw } = (e as CustomEvent<{ x: number; z: number; yaw?: number }>).detail;
       pos.current.set(x, 0.72, z);
       parked.x = x;
       parked.z = z;
       speed.current = 0;
       ride.bike.v = 0;
       floorY.current = 0;
+      camOrbitYaw.current = 0;
+      if (typeof nextYaw === 'number') yaw.current = nextYaw;
+      arenaState.aimPitch = 0;
+      hasHoverPos = false;
     };
-    window.addEventListener('yatra:teleport', onTeleport);
+    window.addEventListener('empire:teleport', onTeleport);
     window.addEventListener('keydown', down, { passive: false });
+    window.addEventListener('keydown', onKeyExtra, { passive: false });
     window.addEventListener('keyup', up);
+    window.addEventListener('keyup', onKeyUpExtra);
     window.addEventListener('blur', releaseAll);
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('contextmenu', onContext);
     return () => {
       document.removeEventListener('pointerlockchange', onPointerLockChange);
-      window.removeEventListener('yatra:teleport', onTeleport);
+      window.removeEventListener('empire:teleport', onTeleport);
       window.removeEventListener('keydown', down);
+      window.removeEventListener('keydown', onKeyExtra);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('keyup', onKeyUpExtra);
       window.removeEventListener('blur', releaseAll);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('wheel', onWheel);
       window.removeEventListener('contextmenu', onContext);
     };
   }, [onAttack, onBuy, onRefuel, onShakeHands, onToast, onToggleHome]);
@@ -496,12 +561,15 @@ export const PlayerBike = memo(function PlayerBike({
       attackTimer.current = Math.max(0, attackTimer.current - dt);
       if (attackTimer.current === 0) attackRef.current = '';
     }
-    if (!dragging.current) {
-      camOrbitYaw.current = THREE.MathUtils.lerp(camOrbitYaw.current, 0, dt * 1.5);
-    }
-
-    const go = (k['w'] || k['arrowup'] ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0);
-    const steer = (k['a'] || k['arrowleft'] ? 1 : 0) - (k['d'] || k['arrowright'] ? 1 : 0);
+    const frozen = viceState.bustedActive || viceState.wastedActive;
+    const go = frozen ? 0 : (k['w'] || k['arrowup'] ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0);
+    const keySteer = frozen ? 0 : (k['a'] || k['arrowleft'] ? 1 : 0) - (k['d'] || k['arrowright'] ? 1 : 0);
+    // Optional [U] Mouse Steering blends camera offset into bike steering naturally!
+    const steer = keySteer !== 0
+      ? keySteer
+      : (mouseSteer.current && mounted.current && !arenaState.active && Math.abs(camOrbitYaw.current) > 0.05)
+        ? THREE.MathUtils.clamp(camOrbitYaw.current * 1.4, -1, 1)
+        : 0;
     const { bike } = ride;
     const f = fall.current;
 
@@ -555,8 +623,9 @@ export const PlayerBike = memo(function PlayerBike({
       nx = pos.current.x - Math.sin(yaw.current) * speed.current * dt;
       nz = pos.current.z - Math.cos(yaw.current) * speed.current * dt;
     } else {
-      // TRUE FPS/TPS WASD: W/S move forward/back, A/D STRAFE left/right, MOUSE controls the screen!
-      const moveSpeed = k['shift'] ? 7.2 : arenaState.active && arenaState.ads ? 3.2 : 4.8;
+      // TRUE PUBG/CS2 Movement: acceleration/deceleration inertia, stance speed, sprint, Jump/Vault!
+      const stanceSpd = arenaState.stance === 'prone' ? 1.8 : arenaState.stance === 'crouch' ? 3.1 : arenaState.ads ? 3.2 : 5.0;
+      const moveSpeed = k['shift'] && arenaState.stance === 'stand' && !arenaState.ads ? 7.6 : stanceSpd;
       const strafe = (k['d'] || k['arrowright'] ? 1 : 0) - (k['a'] || k['arrowleft'] ? 1 : 0);
       const fwdLen = Math.hypot(go, strafe);
       const fIn = fwdLen > 0 ? go / fwdLen : 0;
@@ -565,11 +634,39 @@ export const PlayerBike = memo(function PlayerBike({
       const fz = -Math.cos(yaw.current);
       const rx = Math.cos(yaw.current);
       const rz = -Math.sin(yaw.current);
-      const vx = (fx * fIn + rx * sIn) * moveSpeed;
-      const vz = (fz * fIn + rz * sIn) * moveSpeed;
-      speed.current = THREE.MathUtils.lerp(speed.current, Math.hypot(vx, vz) * (fIn < 0 ? -1 : 1), 1 - Math.exp(-14 * dt));
-      nx = pos.current.x + vx * dt;
-      nz = pos.current.z + vz * dt;
+      const targetVx = (fx * fIn + rx * sIn) * moveSpeed;
+      const targetVz = (fz * fIn + rz * sIn) * moveSpeed;
+      const accelRate = fwdLen > 0 ? 11.5 : 14.5; // crisp counter-strafe stopping!
+      velXZ.current.vx = THREE.MathUtils.lerp(velXZ.current.vx, targetVx, 1 - Math.exp(-accelRate * dt));
+      velXZ.current.vz = THREE.MathUtils.lerp(velXZ.current.vz, targetVz, 1 - Math.exp(-accelRate * dt));
+      speed.current = Math.hypot(velXZ.current.vx, velXZ.current.vz) * (fIn < 0 ? -1 : 1);
+      nx = pos.current.x + velXZ.current.vx * dt;
+      nz = pos.current.z + velXZ.current.vz * dt;
+
+      // Jump & Forward-Raycast Obstacle Vaulting in Battle Arena
+      if (inArena && k[' '] && jumpY.current <= 0.02 && arenaState.stance !== 'prone') {
+        const aheadBlocked = arenaCoverHits(pos.current.x + fx * 1.1, pos.current.z + fz * 1.1, 0.35);
+        jumpVel.current = aheadBlocked ? 6.2 : 4.8; // Higher vault hop over low cover!
+        arenaState.stance = 'stand';
+        arenaState.crouching = false;
+      }
+      if (inArena) {
+        if (gameModeManager.phase === 'parachute') {
+          if (jumpY.current <= 0.1) jumpY.current = 18;
+          jumpY.current = Math.max(0, jumpY.current - 5.2 * dt);
+          if (jumpY.current <= 0.05) {
+            jumpY.current = 0;
+            gameModeManager.phase = 'combat';
+          }
+        } else if (jumpY.current > 0 || jumpVel.current > 0) {
+          jumpVel.current -= 14.5 * dt;
+          jumpY.current = Math.max(0, jumpY.current + jumpVel.current * dt);
+          if (jumpY.current === 0) jumpVel.current = 0;
+        }
+      } else {
+        jumpY.current = 0;
+        jumpVel.current = 0;
+      }
     }
     const absMs = Math.abs(speed.current);
 
@@ -618,7 +715,7 @@ export const PlayerBike = memo(function PlayerBike({
     };
     // A step that leads out of a wall is always allowed, so nobody gets stuck
     const stuck = inArena ? false : (hitsBuilding(pos.current.x, pos.current.z, buildings, 0.55) || hitsMonument(pos.current.x, pos.current.z));
-    const arenaWall = (x: number, z: number) => inArena && (Math.abs(x) > 19.6 || Math.abs(z) > 19.6);
+    const arenaWall = (x: number, z: number) => inArena && arenaCoverHits(x, z, 0.48);
     const solid = (x: number, z: number) => arenaWall(x, z) || (!inArena && !stuck && (hitsBuilding(x, z, buildings, 0.55) || hitsMonument(x, z))) || (!inArena && homeBlocks(x, z));
 
     /** Injury and spectacle in proportion to how hard the hit was, in m/s */
@@ -727,11 +824,15 @@ export const PlayerBike = memo(function PlayerBike({
     playerMotion.speed = speed.current;
     playerMotion.mounted = mounted.current;
 
-    // Smooth elevation tracking for staircase, 2nd floor & seated cushion height
+    // Smooth elevation tracking for staircase, 2nd floor, stance (Stand/Crouch/Prone) & jump/parachute!
     const targetFloor = mounted.current ? 0 : getFloorHeight(pos.current.x, pos.current.z, floorY.current);
-    const sitDrop = sitting.current && !mounted.current ? -0.44 : 0;
+    const sitDrop = sitting.current && !mounted.current
+      ? -0.44
+      : arenaState.active
+        ? (arenaState.stance === 'prone' ? -0.92 : arenaState.stance === 'crouch' ? -0.44 : 0)
+        : 0;
     floorY.current = THREE.MathUtils.lerp(floorY.current, targetFloor, 1 - Math.exp(-14 * dt));
-    pos.current.y = THREE.MathUtils.lerp(pos.current.y, floorY.current + 0.72 + sitDrop, 1 - Math.exp(-10 * dt));
+    pos.current.y = THREE.MathUtils.lerp(pos.current.y, floorY.current + 0.72 + sitDrop + (inArena ? jumpY.current : 0), 1 - Math.exp(-12 * dt));
 
     // Endless open-world riding (no hard circular invisible wall!)
     if (visualRef.current) {
@@ -781,24 +882,55 @@ export const PlayerBike = memo(function PlayerBike({
       // Look past the bike so it sits to the right of the lobby panel
       camLookAt.current.set(px + Math.cos(a) * 1.25, 1.0, pz + Math.sin(a) * 1.25);
       camera.lookAt(camLookAt.current);
-    } else if (cameraMode === 'fpv') {
-      const head = new THREE.Vector3(px, py + 0.92, pz);
-      const look = head.clone().add(new THREE.Vector3(
-        -Math.sin(yaw.current) * 14,
-        -0.1 + Math.sin(arenaState.aimPitch) * 14,
-        -Math.cos(yaw.current) * 14
+    } else if (cameraMode === 'fpv' || (inArena && arenaState.fpv)) {
+      leanSmooth.current = THREE.MathUtils.lerp(leanSmooth.current, arenaState.lean, 1 - Math.exp(-14 * dt));
+      if (!arenaState.freeLookActive) arenaState.freeLookYaw = THREE.MathUtils.lerp(arenaState.freeLookYaw, 0, 1 - Math.exp(-12 * dt));
+      const lookYaw = yaw.current + arenaState.freeLookYaw;
+      const leanOff = leanSmooth.current * 0.42;
+      const eye = new THREE.Vector3(
+        px + Math.cos(yaw.current) * leanOff,
+        py + 0.96,
+        pz - Math.sin(yaw.current) * leanOff
+      );
+      const look = eye.clone().add(new THREE.Vector3(
+        -Math.sin(lookYaw) * 20,
+        Math.sin(arenaState.aimPitch) * 20,
+        -Math.cos(lookYaw) * 20
       ));
-      camera.position.lerp(head, 1 - Math.exp(-16 * dt));
-      camLookAt.current.lerp(look, 1 - Math.exp(-16 * dt));
-      camera.lookAt(camLookAt.current);
+      camera.position.copy(eye);
+      camera.lookAt(look);
+      camera.rotation.z -= leanSmooth.current * 0.12;
     } else {
-      const dist = wasInside ? 2.0 : arenaState.active && arenaState.ads ? 2.1 : cameraMode === 'close' ? 3.3 : 5.2;
-      const height = wasInside ? 0.68 : arenaState.active ? 1.15 : cameraMode === 'close' ? 1.0 : 1.45;
+      // Gently auto-recenter mouse orbit camera behind bike ONLY after 2.2s idle while driving forward!
+      const lookIdleSec = performance.now() / 1000 - lastLookAt.current;
+      if (!dragging.current && !arenaState.freeLookActive && mounted.current && go > 0 && Math.abs(speed.current) > 3.0 && lookIdleSec > (mouseSteer.current ? 0.15 : 2.2)) {
+        camOrbitYaw.current = THREE.MathUtils.lerp(camOrbitYaw.current, 0, 1 - Math.exp(-2.4 * dt));
+      }
+      const baseDist = wasInside ? 2.0 : arenaState.active && arenaState.ads ? 1.85 : cameraMode === 'close' ? 3.3 : 5.4;
+      const dist = wasInside ? 2.0 : baseDist * camZoom.current;
+      const height = wasInside ? 0.68 : arenaState.active ? (arenaState.crouching ? 0.85 : 1.15) : cameraMode === 'close' ? 1.05 : 1.55;
       const viewYaw = yaw.current + camOrbitYaw.current;
+      // True spherical orbit pitch so moving mouse UP/DOWN arcs cleanly over or under the rider!
+      const pitchRad = THREE.MathUtils.clamp(arenaState.aimPitch, -0.52, 0.56);
+      const horizDist = Math.max(1.1, Math.cos(pitchRad * 0.85) * dist);
+      const orbitY = py + height - Math.sin(pitchRad * 0.9) * dist * 0.72;
+      let camDist = horizDist;
+      // Camera wall-collision pullback so nearby buildings NEVER clip black across the viewport!
+      if (!wasInside && !inArena && buildings.length > 0) {
+        const dirX = Math.sin(viewYaw);
+        const dirZ = Math.cos(viewYaw);
+        for (let step = 1; step <= 8; step++) {
+          const dTest = (step / 8) * horizDist;
+          if (hitsBuilding(px + dirX * dTest, pz + dirZ * dTest, buildings, 0.45)) {
+            camDist = Math.max(1.25, ((step - 1) / 8) * horizDist);
+            break;
+          }
+        }
+      }
       const desired = new THREE.Vector3(
-        px + Math.sin(viewYaw) * dist + (arenaState.active ? Math.cos(viewYaw) * 0.65 : 0),
-        py + height,
-        pz + Math.cos(viewYaw) * dist - (arenaState.active ? Math.sin(viewYaw) * 0.65 : 0)
+        px + Math.sin(viewYaw) * camDist + (arenaState.active ? Math.cos(viewYaw) * 0.65 : 0),
+        Math.max(floorY.current + 0.55, orbitY),
+        pz + Math.cos(viewYaw) * camDist - (arenaState.active ? Math.sin(viewYaw) * 0.65 : 0)
       );
       if (wasInside) {
         // Keep indoor camera strictly inside the Newari Home walls & below the ceiling
@@ -807,12 +939,12 @@ export const PlayerBike = memo(function PlayerBike({
         const ceilY = floorY.current > 2.0 ? HOME_BOUNDS.floorH + 2.6 : HOME_BOUNDS.floorH - 0.45;
         desired.y = Math.min(desired.y, ceilY);
       }
-      camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
-      const pitchOffset = Math.sin(arenaState.aimPitch) * (arenaState.active ? 10 : 5.5);
+      camera.position.lerp(desired, 1 - Math.exp(-12 * dt));
+      const lookAheadY = Math.sin(pitchRad) * (arenaState.active ? 9.5 : 3.2);
       const targetLook = arenaState.active
-        ? new THREE.Vector3(px - Math.sin(viewYaw) * 12, py + 0.85 + pitchOffset, pz - Math.cos(viewYaw) * 12)
-        : new THREE.Vector3(px, py + (wasInside ? 0.48 : 0.62) + pitchOffset * 0.25, pz);
-      camLookAt.current.lerp(targetLook, 1 - Math.exp(-12 * dt));
+        ? new THREE.Vector3(px - Math.sin(viewYaw) * 12, py + 0.92 + lookAheadY, pz - Math.cos(viewYaw) * 12)
+        : new THREE.Vector3(px - Math.sin(viewYaw) * (mounted.current ? 1.8 : 0.9), py + (wasInside ? 0.52 : 0.72) + lookAheadY * 0.35, pz - Math.cos(viewYaw) * (mounted.current ? 1.8 : 0.9));
+      camLookAt.current.lerp(targetLook, 1 - Math.exp(-14 * dt));
       camera.lookAt(camLookAt.current);
     }
 
@@ -893,10 +1025,12 @@ export const PlayerBike = memo(function PlayerBike({
   return (
     <>
       <RigidBody ref={bodyRef} type="kinematicPosition" position={[0, 0.72, 8]} colliders={false}>
+        {/* Soft night/Vice City rim bounce so rider & bike stay legible instead of pure black silhouettes */}
+        {dark > 0.25 && <pointLight position={[0, 1.8, -1.8]} color="#ffeedd" intensity={6.5} distance={8} decay={2} />}
         <CuboidCollider args={[0.45, 0.72, 1.05]} />
       </RigidBody>
       {/* Both groups lean about the point where the tyres touch the road */}
-      <group ref={bikeRef} position={[0, 0.72, 8]}>
+      <group ref={bikeRef} position={[0, 0.72, 8]} visible={!inArena}>
         <group ref={bikeTiltRef} position={[0, -0.72, 0]}>
           <group position={[0, 0.72, 0]}>
           <spotLight
@@ -915,14 +1049,28 @@ export const PlayerBike = memo(function PlayerBike({
           </group>
         </group>
       </group>
-      <group ref={visualRef} position={[0, 0.72, 8]}>
+      <group ref={visualRef} position={[0, 0.72, 8]} visible={!(inArena && arenaState.fpv)}>
         <group ref={tiltRef} position={[0, -0.72, 0]}>
           <group position={[0, 0.72, 0]}>
 
-          {/* Custom Everyday Nepali Motorcycle Rider (proper seated, walking, kick & punch joints) */}
+          {/* Custom Everyday Nepali Motorcycle Rider (hidden in Arena FPV for clean CS2 camera) */}
           <Suspense fallback={null}>
             <NepaliRider color={color} speedRef={speed} mountedRef={mounted} waveRef={waveRef} attackRef={attackRef} />
           </Suspense>
+
+          {/* Attached 3rd-person rifle when viewing Arena in TPS mode (prevents double-gun!) */}
+          {inArena && !arenaState.fpv && (
+            <group position={[0.22, 0.48, -0.26]}>
+              <mesh>
+                <boxGeometry args={[0.052, 0.068, 0.52]} />
+                <meshStandardMaterial color="#2a2f35" metalness={0.65} roughness={0.36} />
+              </mesh>
+              <mesh position={[0, 0.012, -0.34]} rotation={[Math.PI / 2, 0, 0]}>
+                <cylinderGeometry args={[0.013, 0.016, 0.28, 8]} />
+                <meshStandardMaterial color="#181b1e" metalness={0.86} roughness={0.26} />
+              </mesh>
+            </group>
+          )}
           </group>
         </group>
       </group>

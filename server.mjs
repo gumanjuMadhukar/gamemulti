@@ -278,5 +278,5 @@ wss.on('connection', (ws) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Yatra Kathmandu Multiplayer Room server running on port ${PORT}`);
+  console.log(`Empire Rule Multiplayer Server (by madhukargumanju) running on port ${PORT}`);
 });

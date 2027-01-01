@@ -53,7 +53,8 @@ export const TIME_PRESETS: Record<
   morning: { label: 'Morning', sunPos: [90, 65, 110], env: 'dawn', lightInt: 1.85, ambInt: 0.55, fogColor: '#c9d9e8', night: false },
   golden: { label: 'Golden Hour', sunPos: [120, 28, 85], env: 'sunset', lightInt: 1.75, ambInt: 0.48, fogColor: '#d9b38c', night: false },
   dusk: { label: 'Dusk', sunPos: [-110, 12, -80], env: 'sunset', lightInt: 0.72, ambInt: 0.34, fogColor: '#4c3e5e', night: true },
-  night: { label: 'Night', sunPos: [0, 80, 0], env: 'night', lightInt: 0.35, ambInt: 0.25, fogColor: '#121826', night: true }
+  night: { label: 'Night', sunPos: [0, 80, 0], env: 'night', lightInt: 0.35, ambInt: 0.25, fogColor: '#121826', night: true },
+  vice: { label: 'Vice Sunset', sunPos: [-130, 18, -95], env: 'sunset', lightInt: 1.45, ambInt: 0.42, fogColor: '#c04b8e', night: true }
 };
 
 /** NPR per litre */

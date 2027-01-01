@@ -1,6 +1,6 @@
-# gamemulti — Yatra: Kathmandu Multiplayer
+# Empire Rule — by madhukargumanju
 
-3D Kathmandu Durbar Square motorcycle & life simulation with React Three Fiber, Rapier physics, live OpenStreetMap roads & buildings, PUBG-style multiplayer rooms, shareable invite links, host user management, and proximity spatial chat.
+Multi-mode 3D tactical web gaming & monetization platform (PUBG Battle Royale, CS:GO Bomb/Arena, Vice City Open-World, and Street & Circuit Race) built with React Three Fiber, Rapier3D WASM, Node.js WebSocket multiplayer, IndexedDB DLC streaming, and a PHP 8.2 / MySQL backend for WHM/cPanel.
 
 ## Local Development & Production
 
