@@ -32,7 +32,7 @@ export type RenderActivity = 'play' | 'menu' | 'lobby' | 'hidden-ui' | 'loading'
 const ACTIVITY_FPS: Record<RenderActivity, number> = { play: Infinity, menu: 30, lobby: 60, 'hidden-ui': 2, loading: 30 };
 const MAX_STEP_SEC = 0.1;
 const SAMPLE_SEC = 1;
-const SETTLE_SAMPLES = 4;
+const SETTLE_SAMPLES = 2;
 const MIN_HOLD_OFF = 4;
 
 /**
@@ -125,7 +125,7 @@ export function RenderPipeline({
           return;
         }
         before.steps++;
-        set(Math.max(min, Number((cur - 0.1).toFixed(2))));
+        set(Math.max(min, Number((cur - 0.15).toFixed(2))));
       } else if (steady >= holdOff && cur < max) {
         steady = 0;
         before.steps = 0;

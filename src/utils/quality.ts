@@ -33,9 +33,9 @@ export interface QualityPreset {
 }
 
 export const QUALITY: Record<QualityLevel, QualityPreset> = {
-  low: { label: 'Performance', dpr: [0.7, 1], shadowSize: 1024, shadowRange: 32, shadowRefreshMs: 66, dustMotes: 40, viewDistance: 380, detailDistance: 70, trees: 500, citySheet: 512, post: false, ao: false, smaa: false, bloom: false, pedestrians: 5, vehicles: 6, anisotropy: 4 },
-  medium: { label: 'Balanced', dpr: [0.85, 1.25], shadowSize: 1024, shadowRange: 40, cascade: { near: 28, far: 115, ms: 400 }, shadowRefreshMs: 33, dustMotes: 80, viewDistance: 500, detailDistance: 110, trees: 1100, citySheet: 1024, post: false, ao: false, smaa: true, bloom: true, pedestrians: 8, vehicles: 9, anisotropy: 8 },
-  high: { label: 'Cinematic', dpr: [1, 1.5], shadowSize: 2048, shadowRange: 60, cascade: { near: 34, far: 160, ms: 200 }, shadowRefreshMs: 16, dustMotes: 110, viewDistance: 680, detailDistance: 150, trees: 2200, citySheet: 1024, post: true, ao: true, smaa: true, bloom: true, pedestrians: 12, vehicles: 12, anisotropy: 16 }
+  low: { label: 'Performance', dpr: [0.65, 1], shadowSize: 1024, shadowRange: 32, shadowRefreshMs: 90, dustMotes: 32, viewDistance: 360, detailDistance: 65, trees: 420, citySheet: 512, post: false, ao: false, smaa: false, bloom: false, pedestrians: 4, vehicles: 5, anisotropy: 4 },
+  medium: { label: 'Balanced', dpr: [0.8, 1.2], shadowSize: 1024, shadowRange: 40, cascade: { near: 28, far: 110, ms: 650 }, shadowRefreshMs: 50, dustMotes: 64, viewDistance: 480, detailDistance: 100, trees: 900, citySheet: 1024, post: false, ao: false, smaa: false, bloom: false, pedestrians: 6, vehicles: 7, anisotropy: 8 },
+  high: { label: 'Cinematic', dpr: [0.95, 1.35], shadowSize: 2048, shadowRange: 56, cascade: { near: 34, far: 145, ms: 450 }, shadowRefreshMs: 24, dustMotes: 96, viewDistance: 620, detailDistance: 135, trees: 1500, citySheet: 1024, post: true, ao: false, smaa: false, bloom: true, pedestrians: 9, vehicles: 10, anisotropy: 16 }
 };
 
 const KEY = 'empire-rule-quality';

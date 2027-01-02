@@ -365,7 +365,8 @@ export default function App() {
   const settings = useMemo(() => normalizeSettings(profile.userSettings), [profile.userSettings]);
   useLayoutEffect(() => { applySettings(settings); }, [settings]);
 
-  // Keep HUD armor / wantedStars / buyMenu synced cleanly
+  // Keep HUD armor / wantedStars / buyMenu synced cleanly (low overhead)
+  const lastBuyOpen = useRef(false);
   useEffect(() => {
     if (!joined) return;
     const id = setInterval(() => {
@@ -373,8 +374,11 @@ export default function App() {
         if (p.armor === arenaState.armor && p.wantedStars === viceState.wantedStars) return p;
         return { ...p, armor: arenaState.armor, wantedStars: viceState.wantedStars };
       });
-      setBuyMenuOpen(arenaState.buyMenuOpen);
-    }, 120);
+      if (arenaState.buyMenuOpen !== lastBuyOpen.current) {
+        lastBuyOpen.current = arenaState.buyMenuOpen;
+        setBuyMenuOpen(arenaState.buyMenuOpen);
+      }
+    }, 220);
     return () => clearInterval(id);
   }, [joined]);
 
@@ -449,37 +453,47 @@ export default function App() {
       // In a shared match the arena reports positions itself, more often and with the aim
       if (!arenaNet.on) mpRef.current?.sendMove(t.playerX, t.floorY + 0.72, t.playerZ, t.playerYaw, t.speedKmh / 3.6, t.mounted);
 
-      // Redrawing the page stops a phone's game for a moment, so there it happens less often. Races need every position.
+      // Throttle React HUD re-renders on BOTH desktop and mobile so the 3D loop stays silky smooth!
       const ui = lastUi.current, now = performance.now();
-      if (touch.on && ui.mode !== 'Checkpoint Race' && now - ui.at < 240 && ui.prompt === t.prompt && ui.mounted === t.mounted) return;
+      const idleGap = t.speedKmh === 0 ? 280 : 120;
+      const minGap = touch.on ? 240 : idleGap;
+      if (ui.mode !== 'Checkpoint Race' && now - ui.at < minGap && ui.prompt === t.prompt && ui.mounted === t.mounted) return;
       Object.assign(ui, { at: now, prompt: t.prompt, mounted: t.mounted });
 
-      // Collect nearby coins
-      setCoins((prev) => {
-        let collectedNow = 0;
-        const next = prev.map((c) => {
-          if (!c.taken && Math.hypot(t.playerX - c.x, t.playerZ - c.z) < 2.2) {
-            collectedNow++;
-            return { ...c, taken: true };
+      // Collect nearby coins without allocating a new array when nothing is in range
+      if (ui.mode === 'Collect & Earn' || ui.mode === 'Free Ride') {
+        setCoins((prev) => {
+          let hitAny = false;
+          for (let i = 0; i < prev.length; i++) {
+            const c = prev[i];
+            if (!c.taken && Math.hypot(t.playerX - c.x, t.playerZ - c.z) < 2.2) { hitAny = true; break; }
           }
-          return c;
-        });
-        if (collectedNow > 0) {
-          soundEngine.chime(820);
-          setHud((h) => {
-            const nextXp = h.xp + collectedNow * 20;
-            return {
-              ...h,
-              npr: h.npr + collectedNow * 25,
-              xp: nextXp,
-              level: Math.floor(nextXp / 200) + 1,
-              coinsCollected: h.coinsCollected + collectedNow,
-              toast: `+${collectedNow * 25} NPR · +${collectedNow * 20} XP!`
-            };
+          if (!hitAny) return prev;
+          let collectedNow = 0;
+          const next = prev.map((c) => {
+            if (!c.taken && Math.hypot(t.playerX - c.x, t.playerZ - c.z) < 2.2) {
+              collectedNow++;
+              return { ...c, taken: true };
+            }
+            return c;
           });
-        }
-        return collectedNow > 0 ? next : prev;
-      });
+          if (collectedNow > 0) {
+            soundEngine.chime(820);
+            setHud((h) => {
+              const nextXp = h.xp + collectedNow * 20;
+              return {
+                ...h,
+                npr: h.npr + collectedNow * 25,
+                xp: nextXp,
+                level: Math.floor(nextXp / 200) + 1,
+                coinsCollected: h.coinsCollected + collectedNow,
+                toast: `+${collectedNow * 25} NPR · +${collectedNow * 20} XP!`
+              };
+            });
+          }
+          return next;
+        });
+      }
 
       // Race checkpoint detection
       setHud((h) => {
