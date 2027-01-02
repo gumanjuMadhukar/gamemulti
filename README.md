@@ -76,6 +76,8 @@ Engines, horns, animals, temples, kitchens and street sounds are made in the bro
 
 ## CI/CD Deployment to cPanel (`madhukargumanju.com.np`)
 
+Full server setup, step by step: [docs/DEPLOY-CPANEL.md](docs/DEPLOY-CPANEL.md).
+
 Every push to `develop` automatically builds `dist/` and deploys to cPanel via `.github/workflows/deploy-cpanel.yml`.
 
 The workflow fails if cPanel rejects the package or the site still serves the previous build.
@@ -115,6 +117,6 @@ php -S 127.0.0.1:8081 -t public
 PHP_API=http://127.0.0.1:8081 npm run dev     # PowerShell: $env:PHP_API='http://127.0.0.1:8081'; npm run dev
 ```
 
-The multiplayer server is not part of the automatic deploy. After changing `server.mjs` or anything in `shared/`, upload both and restart the Node.js app in cPanel. Set `EMPIRE_WS_ADMIN_KEY` in its environment to let the panel show live rooms.
+The multiplayer server is not part of the automatic deploy. After changing `server.mjs` or anything in `shared/`, update it on the server and restart the service ([docs/DEPLOY-CPANEL.md](docs/DEPLOY-CPANEL.md), step 4). Set `EMPIRE_WS_ADMIN_KEY` in its environment to let the panel show live rooms.
 
-> **Note:** cPanel static hosting serves the frontend `dist/` bundle. For live WebSocket multiplayer (`server.mjs`), run `node server.mjs` via cPanel **Setup Node.js App** (or a VPS/Render/Railway instance) and point WebSocket traffic to it.
+> **Note:** cPanel hosts the website and PHP API. Run `server.mjs` as a system service behind a WebSocket proxy, not through cPanel's Node.js app page.

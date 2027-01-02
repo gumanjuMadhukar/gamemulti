@@ -133,15 +133,11 @@ Also add the **scheduled job** shown at the bottom of the page to cPanel's Cron 
 
 cPanel's automatic deploy publishes the website and the accounts, **not** the multiplayer server. For real players to meet each other, in Classic or any other mode:
 
-1. Upload `server.mjs`, `package.json`, and the folders `shared` and `dist` to one folder on the server, outside the public website.
-2. In cPanel, open **Setup Node.js App**, create an app with `server.mjs` as its startup file, and run NPM install.
-3. Add the environment variable `EMPIRE_WS_ADMIN_KEY` with 16 or more random characters, and start the app. Your hosting plan must allow WebSockets; ask the host if you are unsure.
-4. In GitHub, under Settings, Secrets and variables, Actions, set the variable `VITE_WS_URL` to the app's address, starting with `wss://`, and deploy again.
-5. Enter the address and key under **Connections**, **Multiplayer server**.
+Follow [DEPLOY-CPANEL.md, step 4](DEPLOY-CPANEL.md#4-multiplayer-server). It runs as a system service; cPanel's Node.js app page does not suit WebSockets.
 
 Until then, live players can play Classic offline with bots.
 
-After every change to `server.mjs` or `shared`, upload them again and restart the app.
+After every change to `server.mjs` or `shared`, update it there and restart the service.
 
 ## When something goes wrong
 
