@@ -1,3 +1,4 @@
+import { shareUrl } from '../net/server';
 import { useEffect, useState } from 'react';
 import { BATTLE_MAP_THEMES, BattleMapId } from '../data/battleMaps';
 import { RemotePlayer } from '../net/multiplayer';
@@ -5,6 +6,7 @@ import { DownloadProgress, ManifestChunk, MatchMode, PlayerProfile, TeamSize } f
 import { downloadAndCacheChunk, fetchManifest, getCachedChunkIds } from '../utils/assetManager';
 import { ARENA_WEAPONS, arenaState, TeamId } from '../utils/arenaState';
 import { rankTierOf } from '../utils/ranks';
+import { ControlsGuideModal } from './ControlsGuideModal';
 
 export function ArenaLobby({
   profile,
@@ -37,13 +39,13 @@ export function ArenaLobby({
   onOpenRoom: () => void;
   onOpenStore?: () => void;
   onOpenAdmin?: () => void;
-  onLaunchCityMode?: (mode: 'Vice City' | 'Checkpoint Race') => void;
+  onLaunchCityMode?: (mode: 'Classic Battle' | 'Vice City' | 'Checkpoint Race' | 'Helicopter') => void;
   onStart: (opts: { matchMode: MatchMode; teamSize: TeamSize; mapId: string }) => void;
   onExit: () => void;
 }) {
-  const [matchMode, setMatchMode] = useState<MatchMode>('classic');
+  const [matchMode, setMatchMode] = useState<MatchMode>('tdm');
   const [teamSize, setTeamSize] = useState<TeamSize>('squad');
-  const [mapId, setMapId] = useState('kathmandu');
+  const [mapId, setMapId] = useState('bhaktapur');
   const [weapon, setWeapon] = useState(arenaState.weaponIdx);
   const [botsOn, setBotsOn] = useState(arenaState.botsEnabled);
   const [chunks, setChunks] = useState<ManifestChunk[]>([]);
@@ -56,7 +58,7 @@ export function ArenaLobby({
   const [showMail, setShowMail] = useState(false);
 
   const tier = rankTierOf(profile.rankPoints);
-  const shareUrl = `${window.location.origin}${window.location.pathname}?room=${roomCode || 'SOLO'}`;
+  const link = shareUrl(roomCode || 'SOLO');
 
   useEffect(() => {
     let alive = true;
@@ -99,14 +101,15 @@ export function ArenaLobby({
     }
   };
 
-  const mapList = (Object.keys(BATTLE_MAP_THEMES) as BattleMapId[]).map((id) => ({
+  const mapOrder: BattleMapId[] = ['bhaktapur', 'kathmandu', 'mustang', 'pokhara', 'patan'];
+  const mapList = mapOrder.map((id) => ({
     theme: BATTLE_MAP_THEMES[id],
     chunk: chunks.find((c) => c.id === id)
   }));
-  const selectedTheme = BATTLE_MAP_THEMES[(mapId in BATTLE_MAP_THEMES ? mapId : 'kathmandu') as BattleMapId];
+  const selectedTheme = BATTLE_MAP_THEMES[(mapId in BATTLE_MAP_THEMES ? mapId : 'bhaktapur') as BattleMapId];
   const isMapReady = true;
   const copyLink = () => {
-    navigator.clipboard?.writeText(shareUrl).then(() => {
+    navigator.clipboard?.writeText(link).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     }).catch(() => {});
@@ -136,10 +139,10 @@ export function ArenaLobby({
         <div className="pl-top-actions">
           <button type="button" onClick={() => onOpenStore?.()} style={{ background: 'rgba(249,115,22,0.28)', borderColor: '#f97316' }}>Store</button>
           <button type="button" onClick={() => setShowMail(true)}>Mail</button>
-          <button type="button" onClick={() => setShowKeys(true)}>Keys [F1]</button>
-          <button type="button" onClick={copyLink}>{copied ? 'Copied!' : `Room ${roomCode || 'SOLO'}`}</button>
+          <button type="button" onClick={() => setShowKeys(true)}>Keys [F10]</button>
+          <button type="button" onClick={copyLink}>{copied ? 'Copied!' : roomCode || 'SOLO'}</button>
           <button type="button" onClick={onOpenSettings}>Settings</button>
-          <button type="button" onClick={() => onOpenAdmin?.()}>Admin</button>
+          {onOpenAdmin && <button type="button" onClick={onOpenAdmin}>Admin</button>}
           <button type="button" onClick={onExit}>City</button>
         </div>
       </header>
@@ -158,13 +161,21 @@ export function ArenaLobby({
           <b>SQUAD ({remotePlayers.size + 1})</b>
           <small>{mpOnline ? 'Online WS' : 'Local / Bots'}</small>
         </button>
+        <button type="button" onClick={() => onLaunchCityMode?.('Classic Battle')}>
+          <b>CLASSIC</b>
+          <small>40 players · Bhaktapur</small>
+        </button>
         <button type="button" onClick={() => onLaunchCityMode?.('Vice City')}>
           <b>VICE CITY</b>
           <small>Crime &amp; Missions</small>
         </button>
         <button type="button" onClick={() => onLaunchCityMode?.('Checkpoint Race')}>
-          <b>STREET RACE</b>
-          <small>Circuit &amp; Nitro</small>
+          <b>STREET CAR</b>
+          <small>Race &amp; Nitro</small>
+        </button>
+        <button type="button" onClick={() => onLaunchCityMode?.('Helicopter')}>
+          <b>SMALL PLANE</b>
+          <small>Sky Flight Mode</small>
         </button>
         <div className="pl-team-switch">
           <small>ARENA SIDE</small>
@@ -175,7 +186,7 @@ export function ArenaLobby({
         </div>
       </nav>
 
-      {/* Right Compact Loadout Strip */}
+      {/* Right Compact Loadout & Vehicle Strip */}
       <aside className="pl-right-strip">
         <small>PRIMARY LOADOUT</small>
         {ARENA_WEAPONS.filter((w) => w.id !== 'knife').map((w, i) => (
@@ -186,16 +197,35 @@ export function ArenaLobby({
         <button type="button" className="pl-bot-toggle" onClick={() => { setBotsOn((v) => !v); arenaState.botsEnabled = !botsOn; }}>
           Bots: {botsOn ? 'ON' : 'OFF'}
         </button>
+        <small style={{ marginTop: 8 }}>QUICK LAUNCH VEHICLE</small>
+        <button type="button" onClick={() => onLaunchCityMode?.('Vice City')}>Drive Car · Vice</button>
+        <button type="button" onClick={() => onLaunchCityMode?.('Helicopter')}>Fly Plane / Heli</button>
       </aside>
+
+      {/* Subtle Bottom-Center Live Showcase Badge */}
+      <div className="pl-showcase-tag">
+        <small>LIVE 3D BATTLEGROUND SHOWCASE</small>
+        <b>TAUMADHI SQUARE · NYATAPOLA TEMPLE</b>
+      </div>
 
       {/* Bottom-Left Mode, Team Size, IndexedDB Map DLC Downloader & START */}
       <section className="pl-bottom-left">
-        <div className="pl-mode-row">
-          {(['classic', 'ranked', 'arcade'] as MatchMode[]).map((m) => (
-            <button key={m} type="button" className={matchMode === m ? 'active' : ''} onClick={() => setMatchMode(m)}>
-              {m === 'classic' ? 'CLASSIC BR' : m === 'ranked' ? 'RANKED' : 'ARCADE CS'}
+        <div className="pl-mode-row" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+          {(['tdm', 'classic', 'ranked', 'arcade'] as MatchMode[]).map((m) => (
+            <button key={m} type="button" className={matchMode === m ? 'active' : ''} onClick={() => {
+              setMatchMode(m);
+              if (m === 'tdm') setTeamSize('squad');
+            }}>
+              {m === 'tdm' ? 'TDM 4v4' : m === 'classic' ? 'CLASSIC BR' : m === 'ranked' ? 'RANKED' : 'ARCADE CS'}
             </button>
           ))}
+        </div>
+        <div style={{ fontSize: 10, color: '#fbbf24', letterSpacing: '0.03em', padding: '0 2px' }}>
+          {matchMode === 'tdm'
+            ? 'RULES: 4v4 Teams · First to 40 kills · 2.5s Respawn · 3.5s Spawn Shield'
+            : matchMode === 'arcade'
+              ? 'RULES: Round Bomb Plant/Defuse · Respawns Active · Buy Menu [B]'
+              : 'RULES: Last Squad Standing · 1 Life · Shrinking Blue Zone'}
         </div>
 
         <div className="pl-size-row">
@@ -229,7 +259,9 @@ export function ArenaLobby({
                     </button>
                   )
                 ) : (
-                  <span className="pl-dlc-ok">1 km Ready</span>
+                  <span className={`pl-dlc-ok ${theme.id === 'bhaktapur' ? 'featured' : ''}`}>
+                    {theme.id === 'bhaktapur' ? '★ 3D LIVE' : '1 km Ready'}
+                  </span>
                 )}
               </div>
             );
@@ -260,14 +292,7 @@ export function ArenaLobby({
         </div>
       </section>
 
-      {showKeys && (
-        <div className="buy-backdrop" onClick={() => setShowKeys(false)} style={{ zIndex: 280 }}>
-          <div style={{ position: 'relative', maxWidth: 'min(980px, 94vw)' }} onClick={(e) => e.stopPropagation()}>
-            <img src="/assets/arena/keybinds_overlay.jpg" alt="Tactical Keybinds" style={{ width: '100%', borderRadius: 12, border: '1px solid rgba(255,255,255,0.22)', display: 'block' }} />
-            <button type="button" className="tdm-exit" style={{ position: 'absolute', top: 12, right: 12, background: 'rgba(15,23,42,0.9)' }} onClick={() => setShowKeys(false)}>Close [Esc]</button>
-          </div>
-        </div>
-      )}
+      {showKeys && <ControlsGuideModal onClose={() => setShowKeys(false)} />}
 
       {showMail && (
         <div className="buy-backdrop" onClick={() => setShowMail(false)} style={{ zIndex: 280 }}>

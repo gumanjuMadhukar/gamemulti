@@ -239,26 +239,20 @@ export function woodTexture() {
 
 /** Alpha-cut cluster of leaves for foliage cards */
 export function leafTexture() {
-  const [cv, c] = canvas(256, 256);
-  const r = rng(19);
-  c.clearRect(0, 0, 256, 256);
-  for (let i = 0; i < 520; i++) {
-    const a = r() * Math.PI * 2;
-    const d = Math.sqrt(r()) * 112;
-    const l = 0.45 + r() * 0.75;
-    c.save();
-    c.translate(128 + Math.cos(a) * d, 128 + Math.sin(a) * d);
-    c.rotate(r() * Math.PI * 2);
-    c.fillStyle = `rgb(${78 * l},${104 * l},${46 * l})`;
-    c.beginPath();
-    c.ellipse(0, 0, 9 + r() * 5, 3.5 + r() * 2.5, 0, 0, Math.PI * 2);
-    c.fill();
-    c.restore();
-  }
-  return toTexture(cv);
+  const t = new THREE.TextureLoader().load('/assets/nature/leaves.webp');
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
 }
 
-/** Printed bazaar banner */
+export function barkTexture() {
+  const t = new THREE.TextureLoader().load('/assets/nature/bark_d.jpg');
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1, 2);
+  return t;
+}
+
 export function bannerTexture(ne: string, en: string, bg: string) {
   const [cv, c] = canvas(512, 128);
   c.fillStyle = bg;

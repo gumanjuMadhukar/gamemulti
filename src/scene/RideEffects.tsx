@@ -7,6 +7,8 @@ import { blinkOn, ride } from '../utils/rideState';
 const MAX = 320;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
+import { lifted, terrainUniforms } from '../world/terrain';
+
 const vert = `
 attribute float size; attribute vec4 tint; varying vec4 vTint;
 uniform float scale;
@@ -14,7 +16,10 @@ void main(){ vTint = tint; vec4 mv = modelViewMatrix * vec4(position, 1.); gl_Po
   gl_PointSize = min(size * scale / max(.3, -mv.z), 420.); }`;
 const frag = `
 varying vec4 vTint;
-void main(){ float d = length(gl_PointCoord - .5) * 2.; float a = vTint.a * pow(max(0., 1. - d), 1.4); if (a < .004) discard; gl_FragColor = vec4(vTint.rgb, a); }`;
+void main(){ float d = length(gl_PointCoord - .5) * 2.; float a = vTint.a * pow(max(0., 1. - d), 1.4); if (a < .004) discard; gl_FragColor = vec4(vTint.rgb, a);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`;
 
 /** Dust, exhaust, tyre smoke, spray, sparks and rain splashes, drawn as one pool in a single call */
 function Particles({ light }: { light: number }) {
@@ -35,7 +40,7 @@ function Particles({ light }: { light: number }) {
     };
   }, []);
   useEffect(() => () => p.geo.dispose(), [p]);
-  const uniforms = useMemo(() => ({ scale: { value: 800 } }), []);
+  const uniforms = useMemo(() => ({ scale: { value: 800 }, ...terrainUniforms }), []);
   const owed = useRef({ dust: 0, exhaust: 0, smoke: 0, spray: 0, splash: 0, spark: 0 });
 
   useFrame(({ size, camera, gl }, rawDt) => {
@@ -137,7 +142,7 @@ function Particles({ light }: { light: number }) {
 
   return (
     <points geometry={p.geo} frustumCulled={false} renderOrder={5}>
-      <shaderMaterial vertexShader={vert} fragmentShader={frag} uniforms={uniforms} transparent depthWrite={false} />
+      <shaderMaterial vertexShader={lifted(vert)} fragmentShader={frag} uniforms={uniforms} transparent depthWrite={false} />
     </points>
   );
 }
@@ -185,14 +190,17 @@ function SkidMarks() {
 const beamVert = `varying float vT; varying vec3 vN; varying vec3 vV;
 void main(){ vT = uv.y; vec4 mv = modelViewMatrix * vec4(position, 1.); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`;
 const beamFrag = `uniform float power; varying float vT; varying vec3 vN; varying vec3 vV;
-void main(){ float edge = pow(abs(dot(vN, vV)), 2.); gl_FragColor = vec4(vec3(1., .88, .62) * power * edge * pow(vT, 2.6), 1.); }`;
+void main(){ float edge = pow(abs(dot(vN, vV)), 2.); gl_FragColor = vec4(vec3(1., .88, .62) * power * edge * pow(vT, 2.6), 1.);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`;
 
 /** Working lamps, in the bike's own space: brake light, flashing indicators and the headlight beam */
 export function BikeLights({ on, haze }: { on: boolean; haze: number }) {
   const brake = useRef<THREE.Mesh>(null);
   const left = useRef<THREE.Group>(null);
   const right = useRef<THREE.Group>(null);
-  const uniforms = useMemo(() => ({ power: { value: 0 } }), []);
+  const uniforms = useMemo(() => ({ power: { value: 0 }, ...terrainUniforms }), []);
   uniforms.power.value = haze;
   const lit = useRef(false);
   useFrame(() => {
@@ -219,7 +227,7 @@ export function BikeLights({ on, haze }: { on: boolean; haze: number }) {
       {on && haze > 0 && (
         <mesh position={[0, 0.05, -4.9]} rotation={[Math.PI / 2 - 0.05, 0, 0]} renderOrder={6}>
           <cylinderGeometry args={[0.08, 1.7, 8.6, 28, 1, true]} />
-          <shaderMaterial vertexShader={beamVert} fragmentShader={beamFrag} uniforms={uniforms} transparent depthWrite={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} />
+          <shaderMaterial vertexShader={lifted(beamVert)} fragmentShader={beamFrag} uniforms={uniforms} transparent depthWrite={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} />
         </mesh>
       )}
     </>

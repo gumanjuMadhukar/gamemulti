@@ -51,13 +51,17 @@ function Coins({ coins }: { coins: Collectible[] }) {
   );
 }
 
+import { lifted, terrainUniforms } from '../world/terrain';
 const beamVert = 'varying float vY; void main(){ vY = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }';
-const beamFrag = 'varying float vY; uniform vec3 color; uniform float power; void main(){ gl_FragColor = vec4(color, pow(1. - vY, 2.4) * power); }';
+const beamFrag = `varying float vY; uniform vec3 color; uniform float power; void main(){ gl_FragColor = vec4(color, pow(1. - vY, 2.4) * power);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`;
 
 /** Soft light column and thin ground ring that marks a place without covering it up */
 export function Waypoint({ x, z, radius, color, height = 7 }: { x: number; z: number; radius: number; color: string; height?: number }) {
   const mat = useRef<THREE.ShaderMaterial>(null);
-  const uniforms = useMemo(() => ({ color: { value: new THREE.Color(color) }, power: { value: 0.3 } }), [color]);
+  const uniforms = useMemo(() => ({ color: { value: new THREE.Color(color) }, power: { value: 0.3 }, ...terrainUniforms }), [color]);
   useFrame(({ clock }) => {
     if (mat.current) mat.current.uniforms.power.value = 0.26 + Math.sin(clock.elapsedTime * 2) * 0.07;
   });
@@ -65,7 +69,7 @@ export function Waypoint({ x, z, radius, color, height = 7 }: { x: number; z: nu
     <group position={[x, 0, z]}>
       <mesh position={[0, height / 2, 0]}>
         <cylinderGeometry args={[radius, radius, height, 48, 1, true]} />
-        <shaderMaterial ref={mat} vertexShader={beamVert} fragmentShader={beamFrag} uniforms={uniforms} transparent depthWrite={false} side={THREE.DoubleSide} blending={THREE.AdditiveBlending} />
+        <shaderMaterial ref={mat} vertexShader={lifted(beamVert)} fragmentShader={beamFrag} uniforms={uniforms} transparent depthWrite={false} side={THREE.DoubleSide} blending={THREE.AdditiveBlending} />
       </mesh>
       <mesh position={[0, 0.05, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[radius - 0.07, radius, 64]} />

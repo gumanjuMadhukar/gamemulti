@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { LampSpot } from './LampPool';
 import { radioEngine } from '../audio/radioEngine';
 import { soundEngine } from '../audio/soundEngine';
 import { VICE_MISSIONS, ViceMission } from '../data/missions';
-import { RoadSeg } from '../types';
+import { BuildingFootprint, RoadSeg } from '../types';
+import { hitsBuilding, segmentHitsCityCover } from '../utils/collision';
 import { computeGpsRoute } from '../utils/gpsRouter';
 import { ride } from '../utils/rideState';
 import { addWantedHeat, clearViceMission, viceState } from '../utils/viceState';
+import { playerAct } from '../utils/playerAct';
+import { Arrest, ArrestPlan, planArrest } from './Arrest';
 
 interface PoliceCar {
   x: number;
@@ -88,7 +92,7 @@ function PalmTree({ x, z, idx }: { x: number; z: number; idx: number }) {
           );
         })}
       </group>
-      <pointLight position={[0, 1.8, 0]} color={idx % 2 === 0 ? '#ff2e97' : '#00f5d4'} intensity={3.2} distance={10} decay={2} />
+      <LampSpot position={[0, 1.8, 0]} color={idx % 2 === 0 ? '#ff2e97' : '#00f5d4'} intensity={3.2} distance={10} />
     </group>
   );
 }
@@ -114,6 +118,7 @@ function NeonArch({ x, z, rot, text, color }: { x: number; z: number; rot: numbe
 
 export function ViceCityWorld({
   roads,
+  buildings = [],
   onMissionPassed,
   onMissionFailed,
   onPoliceHit,
@@ -123,6 +128,7 @@ export function ViceCityWorld({
   onToast
 }: {
   roads: RoadSeg[];
+  buildings?: BuildingFootprint[];
   onMissionPassed: (m: ViceMission) => void;
   onMissionFailed: (m: ViceMission, reason: string) => void;
   onPoliceHit: (dmg: number, msg: string) => void;
@@ -134,6 +140,7 @@ export function ViceCityWorld({
   const { camera } = useThree();
   const policeRef = useRef<PoliceCar[]>([]);
   const policeMeshes = useRef<(THREE.Group | null)[]>([]);
+  const [arrest, setArrest] = useState<ArrestPlan | null>(null);
   const barRedRefs = useRef<(THREE.Mesh | null)[]>([]);
   const barBlueRefs = useRef<(THREE.Mesh | null)[]>([]);
   const enemiesRef = useRef<SyndicateEnemy[]>([]);
@@ -150,7 +157,8 @@ export function ViceCityWorld({
   // Purchasable Vice City Businesses [F] + passive Coin income every 10s
   useEffect(() => {
     const onBuyProp = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'f') return;
+      const k = (e.key ?? '').toLowerCase();
+      if (k !== 'f' && k !== 'e') return;
       for (const prop of PROPERTIES) {
         if (!ownedPropsRef.current.has(prop.id) && Math.hypot(ride.x - prop.x, ride.z - prop.z) < 4.5) {
           ownedPropsRef.current.add(prop.id);
@@ -196,7 +204,11 @@ export function ViceCityWorld({
       for (const en of alive) {
         const target = new THREE.Vector3(en.x, 1.2, en.z);
         const t = target.clone().sub(origin).dot(dir);
-        if (t > 0 && t < 48 && origin.clone().addScaledVector(dir, t).distanceTo(target) < 1.35) {
+        if (
+          t > 0 && t < 48 &&
+          origin.clone().addScaledVector(dir, t).distanceTo(target) < 1.35 &&
+          !segmentHitsCityCover(origin.x, origin.z, en.x, en.z, buildings)
+        ) {
           en.hp -= 55;
           soundEngine.chime(920);
           if (en.hp <= 0) {
@@ -310,7 +322,9 @@ export function ViceCityWorld({
             en.shootCd -= dt;
             if (en.shootCd <= 0) {
               en.shootCd = 2.4 + Math.random() * 1.4;
-              if (Math.random() < 0.35) onPoliceHit(8, 'Syndicate gunfire!');
+              if (Math.random() < 0.35 && !segmentHitsCityCover(en.x, en.z, ride.x, ride.z, buildings)) {
+                onPoliceHit(8, 'Syndicate gunfire!');
+              }
             }
           }
         }
@@ -371,13 +385,24 @@ export function ViceCityWorld({
     });
 
     // Wanted level police spawn, chase AI & heat cooldown
-    const desiredPolice = Math.min(3, viceState.wantedStars);
+    // The cars that made the arrest stay until it is over, and back off if they are on top of the player
+    const desiredPolice = viceState.bustedActive ? policeRef.current.length : Math.min(3, viceState.wantedStars);
     while (policeRef.current.length < desiredPolice) {
       const a = Math.random() * Math.PI * 2;
       policeRef.current.push({ x: ride.x + Math.cos(a) * 38, z: ride.z + Math.sin(a) * 38, yaw: 0, speed: 0, hitCd: 1.5 });
     }
     if (policeRef.current.length > desiredPolice) policeRef.current.length = desiredPolice;
     viceState.policeCount = policeRef.current.length;
+    policeMeshes.current.forEach((m, i) => { if (m) m.visible = i < policeRef.current.length; });
+    if (viceState.bustedActive) policeRef.current.forEach((cop, i) => {
+      const dx = cop.x - ride.x, dz = cop.z - ride.z, d = Math.hypot(dx, dz) || 1;
+      if (d < 5) { const s = Math.min(5 - d, dt * 5), bx = cop.x + (dx / d) * s, bz = cop.z + (dz / d) * s; if (!hitsBuilding(bx, bz, buildings, 0.8)) { cop.x = bx; cop.z = bz; } }
+      policeMeshes.current[i]?.position.set(cop.x, 0, cop.z);
+      const flash = Math.sin(t * 14 + i) > 0;
+      (barRedRefs.current[i]?.material as THREE.MeshBasicMaterial | undefined)?.color.set(flash ? '#ff1f3d' : '#4a0814');
+      (barBlueRefs.current[i]?.material as THREE.MeshBasicMaterial | undefined)?.color.set(!flash ? '#00a2ff' : '#082040');
+    });
+    else if (arrest) setArrest(null);
 
     if (viceState.wantedStars > 0 && !viceState.bustedActive && !viceState.wastedActive) {
       if (now - viceState.lastSirenAt > 4.5) {
@@ -396,8 +421,10 @@ export function ViceCityWorld({
         cop.yaw += Math.atan2(Math.sin(wantYaw - cop.yaw), Math.cos(wantYaw - cop.yaw)) * Math.min(1, dt * 3.2);
         const targetSpd = dist > 5 ? 9.5 + viceState.wantedStars * 1.4 : 3.5;
         cop.speed = THREE.MathUtils.lerp(cop.speed, targetSpd, dt * 2.5);
-        cop.x += Math.sin(cop.yaw) * cop.speed * dt;
-        cop.z += Math.cos(cop.yaw) * cop.speed * dt;
+        const cnx = cop.x + Math.sin(cop.yaw) * cop.speed * dt;
+        const cnz = cop.z + Math.cos(cop.yaw) * cop.speed * dt;
+        if (!hitsBuilding(cnx, cop.z, buildings, 0.8)) cop.x = cnx;
+        if (!hitsBuilding(cop.x, cnz, buildings, 0.8)) cop.z = cnz;
         cop.hitCd = Math.max(0, cop.hitCd - dt);
         if (dist < 3.4 && cop.hitCd <= 0) {
           cop.hitCd = 2.6;
@@ -422,17 +449,13 @@ export function ViceCityWorld({
           viceState.bustedActive = true;
           viceState.wantedStars = 0;
           viceState.heatSec = 0;
-          policeRef.current = [];
+          setArrest(planArrest(ride.x, ride.z, ride.yaw, policeRef.current, playerAct.driving, buildings));
           enemiesRef.current = [];
           if (mission) clearViceMission();
           radioEngine.missionFailed();
           const bail = 200;
           viceState.banner = { kind: 'busted', title: 'BUSTED', subtitle: 'Arrested by Kathmandu PD', reward: `Bail -NPR ${bail} · Heat Cleared`, ts: now };
           onBusted(bail, 'BUSTED! Arrested by police · Released on NPR 200 bail');
-          window.setTimeout(() => {
-            viceState.bustedActive = false;
-            window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: 0, z: 8, yaw: 0 } }));
-          }, 3400);
           force((n) => n + 1);
         }
       } else {
@@ -440,7 +463,7 @@ export function ViceCityWorld({
       }
 
       viceState.heatSec -= dt * (nearCop ? 0.22 : 1.0);
-      if (viceState.heatSec <= 0) {
+      if (viceState.heatSec <= 0 && !viceState.bustedActive) {
         viceState.wantedStars = Math.max(0, viceState.wantedStars - 1);
         viceState.heatSec = viceState.wantedStars > 0 ? 18 : 0;
         if (viceState.wantedStars === 0) onToast('Police heat lost! You are clear.');
@@ -564,9 +587,11 @@ export function ViceCityWorld({
         </group>
       ))}
 
+      {arrest && <Suspense fallback={null}><Arrest plan={arrest} /></Suspense>}
+
       {/* Police Chase Cruisers with Flashing Red/Blue Lightbars */}
       {[0, 1, 2].map((i) => (
-        <group key={`cop-${i}`} ref={(el) => { policeMeshes.current[i] = el; }} visible={i < viceState.wantedStars}>
+        <group key={`cop-${i}`} ref={(el) => { policeMeshes.current[i] = el; }} visible={false}>
           <mesh position={[0, 0.65, 0]} castShadow>
             <boxGeometry args={[1.85, 0.85, 4.1]} />
             <meshStandardMaterial color="#0f172a" metalness={0.5} roughness={0.35} />

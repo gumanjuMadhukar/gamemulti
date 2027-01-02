@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { LampSpot } from './LampPool';
 import * as THREE from 'three';
 import { SOCIAL_SPOTS } from '../data/kathmandu';
 import { LocalPerson } from '../models/Characters';
@@ -139,7 +140,7 @@ export function CourtyardSocial({ shakingHands }: { shakingHands: boolean }) {
         </StaticBatch>
         <SteamPuffs x={-1.0} y={1.58} z={0.05} />
         <SteamPuffs x={0.9} y={1.42} z={0.1} />
-        <pointLight position={[0, 2.5, 0.2]} color="#ffcc80" intensity={5} distance={9} decay={2} />
+        <LampSpot position={[0, 2.5, 0.2]} color="#ffcc80" intensity={5} distance={9} />
       </group>
 
       {/* Shopkeeper Didi behind counter */}

@@ -1,3 +1,4 @@
+import { apiUrl } from '../net/server';
 import { DownloadProgress, ManifestChunk } from '../types';
 
 const DB_NAME = 'empire-rule-dlc-v1';
@@ -38,7 +39,7 @@ function openDb(): Promise<IDBDatabase> {
 
 export async function fetchManifest(): Promise<ManifestChunk[]> {
   try {
-    const res = await fetch('/api/manifest.php', { cache: 'no-store' });
+    const res = await fetch(apiUrl('/api/manifest.php'), { cache: 'no-store' });
     if (res.ok) {
       const ct = res.headers.get('content-type') || '';
       if (ct.includes('application/json')) {

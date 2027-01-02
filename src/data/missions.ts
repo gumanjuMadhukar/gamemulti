@@ -38,12 +38,12 @@ export const VICE_MISSIONS: ViceMission[] = [
     briefing: 'Grab the sealed brass case at Asan Bazaar and deliver it back to the Newari Home before sundown.',
     rewardNpr: 450,
     rewardXp: 150,
-    timeLimitSec: 95,
+    timeLimitSec: 170,
     accent: '#ff2e97',
     startX: 6,
     startZ: 14,
     stages: [
-      { label: 'Pick up the brass case at Asan Bazaar', x: 95, z: -115, radius: 5.5, kind: 'pickup', color: '#ff2e97' },
+      { label: 'Pick up the brass case at Asan Bazaar', x: 520, z: -368, radius: 5.5, kind: 'pickup', color: '#ff2e97' },
       { label: 'Deliver the case to Newari Home', x: 12, z: 3, radius: 5.0, kind: 'deliver', color: '#00f5d4' }
     ]
   },
@@ -60,9 +60,9 @@ export const VICE_MISSIONS: ViceMission[] = [
     startX: -8,
     startZ: 2,
     stages: [
-      { label: 'Deliver cup #1 to Kumari Ghar', x: -24, z: 18, radius: 5.0, kind: 'deliver', color: '#fb923c' },
-      { label: 'Deliver cup #2 to Kasthamandap', x: -38, z: -22, radius: 5.0, kind: 'deliver', color: '#fde047' },
-      { label: 'Deliver cup #3 to Hanuman Dhoka', x: 28, z: -18, radius: 5.5, kind: 'deliver', color: '#00f5d4' }
+      { label: 'Deliver cup #1 to Kumari Ghar', x: -24, z: 18, radius: 10.5, kind: 'deliver', color: '#fb923c' },
+      { label: 'Deliver cup #2 to Kasthamandap', x: -38, z: -22, radius: 10.5, kind: 'deliver', color: '#fde047' },
+      { label: 'Deliver cup #3 to Hanuman Dhoka', x: 28, z: -18, radius: 10.5, kind: 'deliver', color: '#00f5d4' }
     ]
   },
   {
@@ -93,13 +93,13 @@ export const VICE_MISSIONS: ViceMission[] = [
     briefing: 'Intercept the ledger at Dharahara Tower. Expect police patrols on the way back!',
     rewardNpr: 950,
     rewardXp: 300,
-    timeLimitSec: 120,
+    timeLimitSec: 200,
     accent: '#a855f7',
     startX: 26,
     startZ: -12,
     stages: [
-      { label: 'Reach Dharahara Tower & grab the ledger', x: 145, z: 85, radius: 6.5, kind: 'pickup', color: '#ff2e97', triggerWanted: 2 },
-      { label: 'Evade police & drop ledger at Kumari Ghar', x: -24, z: 18, radius: 6.0, kind: 'deliver', color: '#00f5d4' }
+      { label: 'Reach Dharahara Tower & grab the ledger', x: 527, z: 392, radius: 6.5, kind: 'pickup', color: '#ff2e97', triggerWanted: 2 },
+      { label: 'Evade police & drop ledger at Kumari Ghar', x: -24, z: 18, radius: 10.5, kind: 'deliver', color: '#00f5d4' }
     ]
   },
   {
@@ -127,13 +127,13 @@ export const VICE_MISSIONS: ViceMission[] = [
     briefing: 'Maximum heat! Outrun a 3-star police chase across the city and reach the safe house.',
     rewardNpr: 1600,
     rewardXp: 500,
-    timeLimitSec: 110,
+    timeLimitSec: 190,
     accent: '#facc15',
     startX: 18,
     startZ: 28,
     stages: [
       { label: 'Trigger extraction at Hanuman Dhoka', x: 28, z: -18, radius: 5.5, kind: 'pickup', color: '#facc15', triggerWanted: 3 },
-      { label: 'Cut through Asan Bazaar under heat', x: 95, z: -115, radius: 6.5, kind: 'reach', color: '#ff2e97', triggerWanted: 3 },
+      { label: 'Cut through Asan Bazaar under heat', x: 520, z: -368, radius: 6.5, kind: 'reach', color: '#ff2e97', triggerWanted: 3 },
       { label: 'Reach Safe House at Newari Home', x: 12, z: 3, radius: 6.0, kind: 'deliver', color: '#22c55e' }
     ]
   }

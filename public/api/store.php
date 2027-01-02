@@ -63,8 +63,8 @@ try {
 
     $idemKey = 'store_' . $uid . '_' . $itemId . '_' . time();
     $pdo->prepare(
-        'INSERT INTO payment_transactions (user_id, idempotency_key, provider, uc_delta, bp_delta, status, meta_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO payment_transactions (user_id, idempotency_key, provider, uc_delta, bp_delta, status, completed_at, meta_json)
+         VALUES (?, ?, ?, ?, ?, ?, NOW(), ?)'
     )->execute([
         $uid,
         $idemKey,

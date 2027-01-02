@@ -1,3 +1,4 @@
+import { sharedAudio } from './sleep';
 import { RadioStationId } from '../utils/viceState';
 
 export const RADIO_STATIONS: { id: RadioStationId; label: string; tag: string }[] = [
@@ -14,20 +15,34 @@ class RadioAndSfxEngine {
   private step = 0;
   public station: RadioStationId = 'off';
   public enabled = true;
+  private effects: GainNode | null = null;
+  private music: GainNode | null = null;
+  private volumes = { effects: 1, music: 1 };
+
+  /** From the settings. Music is mixed quietly, so half way up is its natural loudness. */
+  setVolume(effects: number, music: number) {
+    this.volumes = { effects, music: music * 2 };
+    if (this.effects) this.effects.gain.value = this.volumes.effects;
+    if (this.music) this.music.gain.value = this.volumes.music;
+  }
 
   private ensure(): AudioContext | null {
     if (!this.enabled) return null;
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AC) return null;
-      this.ctx = new AC();
+      this.ctx = sharedAudio();
+      if (!this.ctx) return null;
+      this.effects = this.ctx.createGain();
+      this.music = this.ctx.createGain();
+      this.effects.connect(this.ctx.destination);
+      this.music.connect(this.ctx.destination);
+      this.setVolume(this.volumes.effects, this.volumes.music / 2);
     }
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 
-  private playNote(freq: number, dur: number, type: OscillatorType, gainPeak: number, filterHz = 2200) {
+  private playNote(freq: number, dur: number, type: OscillatorType, gainPeak: number, filterHz = 2200, music = false) {
     const ctx = this.ensure();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -41,7 +56,7 @@ class RadioAndSfxEngine {
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(gainPeak, now + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    osc.connect(f).connect(g).connect(ctx.destination);
+    osc.connect(f).connect(g).connect(music ? this.music! : this.effects!);
     osc.start(now);
     osc.stop(now + dur + 0.03);
   }
@@ -64,17 +79,17 @@ class RadioAndSfxEngine {
       if (!this.enabled || this.station === 'off') return;
       const i = this.step++;
       if (this.station === 'vice86') {
-        this.playNote(bassVice[i % bassVice.length], 0.22, 'sawtooth', 0.032, 620);
-        if (i % 2 === 0) this.playNote(leadVice[(i / 2) % leadVice.length], 0.34, 'square', 0.016, 1600);
-        if (i % 4 === 0) this.playNote(62, 0.14, 'sine', 0.06, 260); // Kick thump
+        this.playNote(bassVice[i % bassVice.length], 0.22, 'sawtooth', 0.032, 620, true);
+        if (i % 2 === 0) this.playNote(leadVice[(i / 2) % leadVice.length], 0.34, 'square', 0.016, 1600, true);
+        if (i % 4 === 0) this.playNote(62, 0.14, 'sine', 0.06, 260, true); // Kick thump
       } else if (this.station === 'ktmfm') {
         // Warm pentatonic melody + rhythmic madal beat
-        this.playNote(ktmScale[i % ktmScale.length], 0.28, 'triangle', 0.028, 1400);
-        if (i % 2 === 0) this.playNote(i % 4 === 0 ? 92 : 165, 0.12, 'sine', 0.045, 380);
+        this.playNote(ktmScale[i % ktmScale.length], 0.28, 'triangle', 0.028, 1400, true);
+        if (i % 2 === 0) this.playNote(i % 4 === 0 ? 92 : 165, 0.12, 'sine', 0.045, 380, true);
       } else if (this.station === 'chill') {
         const pad = [196, 246.9, 293.7, 329.6];
-        this.playNote(pad[i % pad.length], 0.9, 'sine', 0.024, 900);
-        if (i % 2 === 0) this.playNote(pad[(i + 2) % pad.length] * 2, 0.7, 'triangle', 0.01, 1200);
+        this.playNote(pad[i % pad.length], 0.9, 'sine', 0.024, 900, true);
+        if (i % 2 === 0) this.playNote(pad[(i + 2) % pad.length] * 2, 0.7, 'triangle', 0.01, 1200, true);
       }
     }, bpmMs);
   }
@@ -106,7 +121,7 @@ class RadioAndSfxEngine {
     const g = ctx.createGain();
     g.gain.setValueAtTime(kind === 'sniper' ? 0.28 : kind === 'shotgun' ? 0.25 : 0.16, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(f).connect(g).connect(ctx.destination);
+    src.connect(f).connect(g).connect(this.effects!);
     src.start(now);
     // Low punch body
     this.playNote(kind === 'sniper' ? 92 : kind === 'shotgun' ? 78 : 132, 0.11, 'sine', kind === 'sniper' ? 0.2 : 0.12, 320);
@@ -136,7 +151,7 @@ class RadioAndSfxEngine {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.36, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(f).connect(g).connect(ctx.destination);
+    src.connect(f).connect(g).connect(this.effects!);
     src.start(now);
     this.playNote(58, 0.55, 'sine', 0.26, 160);
   }
@@ -162,7 +177,7 @@ class RadioAndSfxEngine {
     g.gain.setValueAtTime(0.001, now);
     g.gain.exponentialRampToValueAtTime(0.036, now + 0.06);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.66);
-    osc.connect(f).connect(g).connect(ctx.destination);
+    osc.connect(f).connect(g).connect(this.effects!);
     osc.start(now);
     osc.stop(now + 0.68);
   }

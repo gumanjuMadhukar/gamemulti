@@ -59,3 +59,5 @@ export function clearViceMission() {
   viceState.enemiesLeft = 0;
   viceState.objectiveLabel = '';
 }
+
+if (import.meta.env.VITE_TEST && typeof window !== 'undefined') Object.assign(window, { __vice: viceState });

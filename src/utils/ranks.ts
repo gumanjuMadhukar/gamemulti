@@ -35,10 +35,11 @@ export function nextRankTierOf(rp: number): RankTierDef | null {
   return RANK_TIERS.find((t) => t.minRp > rp) || null;
 }
 
-export function computeLocalRpDelta(mode: 'classic' | 'ranked' | 'arcade', placement: number, totalPlayers: number, kills: number, headshots: number, damage: number): number {
+export function computeLocalRpDelta(mode: 'tdm' | 'classic' | 'ranked' | 'arcade', placement: number, totalPlayers: number, kills: number, headshots: number, damage: number): number {
   const ratio = 1 - (placement - 1) / Math.max(1, totalPlayers - 1);
   if (mode === 'ranked') return Math.round(ratio * 48 - 18 + kills * 7 + headshots * 2 + damage / 180);
   if (mode === 'classic') return Math.round(ratio * 18 + kills * 3);
+  if (mode === 'tdm') return Math.round(kills * 2 + (placement === 1 ? 8 : 0));
   return 0;
 }
 
@@ -111,6 +112,36 @@ export const DEFAULT_LOADOUT: EquippedLoadout = {
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {
+  v: 2,
+  aa: 'max',
+  dynamicRes: true,
+  style: 'classic',
+  brightness: 1,
+  filmEffects: true,
+  fov: 56,
+  drawDistance: 1,
+  showRadar: true,
+  voiceVol: 0.8,
+  touchSens: 1,
+  touchAccel: 0.35,
+  stickMode: 'float',
+  touchAim: 'both',
+  touchDrive: 'stick',
+  touchOpacity: 0.85,
+  leftFire: true,
+  haptics: true,
+  doubleTap: 'none',
+  twoFingerTap: 'none',
+  vehicleSens: 1,
+  adsSens: 1,
+  adsToggle: false,
+  mouseSteer: true,
+  gyro: 'off',
+  gyroSens: 1,
+  gyroAdsSens: 1,
+  gyroScopeSens: 1,
+  gyroInvertY: false,
+  gyroSteer: false,
   quality: 'medium',
   renderScale: 1.0,
   shadows: true,
@@ -123,9 +154,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   crosshairGap: 6,
   crosshairDot: true,
   sensitivity: 1.0,
-  scope2xSens: 0.85,
-  scope4xSens: 0.65,
-  scope8xSens: 0.42,
+  scope2xSens: 1,
+  scope4xSens: 1,
+  scope8xSens: 1,
   invertY: false,
   keybinds: {
     moveForward: 'w',
@@ -135,12 +166,14 @@ export const DEFAULT_SETTINGS: UserSettings = {
     sprint: 'shift',
     jump: ' ',
     crouch: 'c',
-    prone: 'z',
-    leanLeft: 'q',
-    leanRight: 'e',
     freeLook: 'alt',
     reload: 'r',
-    fireMode: 'b',
-    interact: 'f'
+    fireMode: 'v',
+    interact: 'e',
+    vehicle: 'f',
+    heal: 'z',
+    melee: 'q',
+    grenade: 'g',
+    holster: 'h'
   }
 };

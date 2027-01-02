@@ -42,9 +42,43 @@ export const LANDMARKS: Landmark[] = [
   { id: 'kumari', name: 'Kumari Ghar', ne: 'कुमारी घर', x: -24, z: 18, kind: 'temple' },
   { id: 'kasthamandap', name: 'Kasthamandap', ne: 'काष्ठमण्डप', x: -38, z: -22, kind: 'temple' },
   { id: 'hanuman', name: 'Hanuman Dhoka', ne: 'हनुमानढोका', x: 28, z: -18, kind: 'temple' },
-  { id: 'asan', name: 'Asan Bazaar', ne: 'असन बजार', x: 95, z: -115, kind: 'market' },
-  { id: 'dharahara', name: 'Dharahara Tower', ne: 'धरहरा', x: 145, z: 85, kind: 'tower' }
+  // True positions from OpenStreetMap, across the whole valley
+  { id: 'asan', name: 'Asan Bazaar', ne: 'असन बजार', x: 520, z: -368, kind: 'market' },
+  { id: 'dharahara', name: 'Dharahara Tower', ne: 'धरहरा', x: 527, z: 407, kind: 'tower' },
+  { id: 'rani', name: 'Rani Pokhari', ne: 'रानीपोखरी', x: 841, z: -400, kind: 'temple' },
+  { id: 'ghantaghar', name: 'Ghantaghar Clock Tower', ne: 'घण्टाघर', x: 936, z: -411, kind: 'tower' },
+  { id: 'narayanhiti', name: 'Narayanhiti Palace', ne: 'नारायणहिटी दरबार', x: 1313, z: -1273, kind: 'tower' },
+  { id: 'singha', name: 'Singha Durbar', ne: 'सिंहदरबार', x: 1508, z: 650, kind: 'tower' },
+  { id: 'stadium', name: 'Dasharath Stadium', ne: 'दशरथ रंगशाला', x: 808, z: 1028, kind: 'tower' },
+  { id: 'swayambhu', name: 'Swayambhunath Stupa', ne: 'स्वयम्भूनाथ', x: -1617, z: -1193, kind: 'stupa' },
+  { id: 'pashupati', name: 'Pashupatinath Temple', ne: 'पशुपतिनाथ', x: 4125, z: -697, kind: 'temple' },
+  { id: 'boudha', name: 'Boudhanath Stupa', ne: 'बौद्धनाथ', x: 5444, z: -1926, kind: 'stupa' },
+  { id: 'chabahil', name: 'Chabahil Stupa', ne: 'चाबहिल', x: 3852, z: -1298, kind: 'stupa' },
+  { id: 'airport', name: 'Tribhuvan Airport', ne: 'त्रिभुवन विमानस्थल', x: 5150, z: 700, kind: 'tower' },
+  { id: 'kopan', name: 'Kopan Monastery', ne: 'कोपन गुम्बा', x: 5661, z: -4245, kind: 'temple' },
+  { id: 'budhanilkantha', name: 'Budhanilkantha', ne: 'बुढानीलकण्ठ', x: 5470, z: -8218, kind: 'temple' },
+  { id: 'patan', name: 'Patan Durbar Square', ne: 'पाटन दरबार', x: 1799, z: 3423, kind: 'temple' },
+  { id: 'jawalakhel', name: 'Jawalakhel Zoo', ne: 'जावलाखेल', x: 493, z: 3556, kind: 'market' },
+  { id: 'kirtipur', name: 'Kirtipur', ne: 'कीर्तिपुर', x: -2980, z: 2800, kind: 'temple' },
+  { id: 'thimi', name: 'Madhyapur Thimi', ne: 'मध्यपुर ठिमी', x: 7950, z: 2640, kind: 'market' },
+  { id: 'nyatapola', name: 'Nyatapola Temple', ne: 'न्यातपोल', x: 12081, z: 3644, kind: 'temple' },
+  { id: 'siddhapokhari', name: 'Siddha Pokhari', ne: 'सिद्धपोखरी', x: 11260, z: 3440, kind: 'temple' },
+  { id: 'bhaktapur', name: 'Bhaktapur Durbar Square', ne: 'भक्तपुर दरबार', x: 11966, z: 3564, kind: 'temple' },
+  { id: 'dattatreya', name: 'Dattatreya Square', ne: 'दत्तात्रय', x: 12671, z: 3407, kind: 'temple' },
+  { id: 'changu', name: 'Changu Narayan', ne: 'चाँगुनारायण', x: 11936, z: -1350, kind: 'temple' }
 ];
+
+/** A place the player picked on the map. It sits among the landmarks, so every screen can route to it. */
+export function setMapPin(name: string, x: number, z: number) {
+  const i = LANDMARKS.findIndex((l) => l.id === 'pin');
+  const pin: Landmark = { id: 'pin', name, ne: '', x, z, kind: 'home' };
+  if (i < 0) LANDMARKS.push(pin);
+  else LANDMARKS[i] = pin;
+}
+export function clearMapPin() {
+  const i = LANDMARKS.findIndex((l) => l.id === 'pin');
+  if (i >= 0) LANDMARKS.splice(i, 1);
+}
 
 export const TIME_PRESETS: Record<
   TimeMode,

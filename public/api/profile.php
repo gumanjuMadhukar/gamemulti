@@ -38,51 +38,65 @@ if ($section === 'loadout' || isset($body['equippedLoadout'])) {
         ->execute([json_encode($loadout), $uid]);
 }
 
-if ($section === 'unlock_item' && isset($body['itemId'], $body['category'])) {
-    $itemId = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $body['itemId']);
-    $cat = (string) $body['category'];
-    $allowed = ['outfit', 'helmet', 'backpack', 'weapon_skin', 'emote'];
-    $costBp = max(0, (int) ($body['costBp'] ?? 0));
-    if (in_array($cat, $allowed, true) && $itemId !== '') {
-        $pdo->beginTransaction();
-        try {
-            $prof = $pdo->prepare('SELECT bp_cash FROM player_profiles WHERE user_id = ? FOR UPDATE');
-            $prof->execute([$uid]);
-            $cash = (int) ($prof->fetchColumn() ?: 0);
-            if ($costBp > $cash) {
-                $pdo->rollBack();
-                json_response(['ok' => false, 'error' => 'Insufficient BP cash.'], 400);
-            }
-            if ($costBp > 0) {
-                $pdo->prepare('UPDATE player_profiles SET bp_cash = bp_cash - ? WHERE user_id = ?')->execute([$costBp, $uid]);
-            }
-            $pdo->prepare('INSERT IGNORE INTO player_inventory (user_id, item_id, category) VALUES (?, ?, ?)')
-                ->execute([$uid, $itemId, $cat]);
-            $pdo->commit();
-        } catch (Throwable $e) {
-            $pdo->rollBack();
-            json_response(['ok' => false, 'error' => 'Purchase failed.'], 500);
+if ($section === 'unlock_item' && isset($body['itemId'])) {
+    // The price comes from the store table; the browser only says which price it showed the player
+    $q = $pdo->prepare('SELECT id, category, price_bp, discount_pct FROM store_items WHERE id = ? AND active = 1 AND price_bp > 0');
+    $q->execute([(string) $body['itemId']]);
+    $item = $q->fetch();
+    if (!$item) json_response(['ok' => false, 'error' => 'This item is not on sale.'], 404);
+    $cost = (int) max(1, round((int) $item['price_bp'] * (1 - (int) $item['discount_pct'] / 100)));
+    if ($cost > (int) ($body['costBp'] ?? 0)) {
+        json_response(['ok' => false, 'error' => "The price is now $cost BP."], 409);
+    }
+    $pdo->beginTransaction();
+    try {
+        $own = $pdo->prepare('INSERT IGNORE INTO player_inventory (user_id, item_id, category) VALUES (?, ?, ?)');
+        $own->execute([$uid, $item['id'], $item['category']]);
+        $paid = true;
+        if ($own->rowCount() === 1) {
+            $pay = $pdo->prepare('UPDATE player_profiles SET bp_cash = bp_cash - ? WHERE user_id = ? AND bp_cash >= ?');
+            $pay->execute([$cost, $uid, $cost]);
+            $paid = $pay->rowCount() === 1;
         }
+        if (!$paid) {
+            $pdo->rollBack();
+            json_response(['ok' => false, 'error' => 'Insufficient BP cash.'], 400);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_response(['ok' => false, 'error' => 'Purchase failed.'], 500);
     }
 }
 
 if ($section === 'claim_reward' && isset($body['rewardId'])) {
-    $rid = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $body['rewardId']);
-    $bpGrant = min(2000, max(0, (int) ($body['bp'] ?? 200)));
-    $xpGrant = min(1000, max(0, (int) ($body['xp'] ?? 100)));
-    if ($rid !== '') {
-        $stmt = $pdo->prepare('SELECT claimed_rewards, xp FROM player_profiles WHERE user_id = ?');
-        $stmt->execute([$uid]);
-        $row = $stmt->fetch();
-        $claimed = $row ? (json_decode($row['claimed_rewards'], true) ?: []) : [];
-        if (!in_array($rid, $claimed, true)) {
-            $claimed[] = $rid;
-            $newXp = (int) ($row['xp'] ?? 0) + $xpGrant;
-            $newLvl = (int) floor($newXp / 500) + 1;
-            $pdo->prepare('UPDATE player_profiles SET claimed_rewards = ?, bp_cash = bp_cash + ?, xp = ?, level = ? WHERE user_id = ?')
-                ->execute([json_encode($claimed), $bpGrant, $newXp, $newLvl, $uid]);
-        }
+    // Mirrors SEASON_TASKS in src/utils/ranks.ts: [profile column, target, BP, XP]
+    $tasks = [
+        's01-first-drop' => ['total_matches', 1, 200, 120],
+        's01-eliminator' => ['total_kills', 5, 350, 180],
+        's01-sharpshooter' => ['total_damage', 600, 400, 220],
+        's01-winner' => ['total_wins', 1, 650, 350],
+        's01-veteran' => ['total_kills', 20, 900, 500],
+    ];
+    $rid = (string) $body['rewardId'];
+    if (!isset($tasks[$rid])) json_response(['ok' => false, 'error' => 'Unknown reward.'], 404);
+    [$column, $target, $bpGrant, $xpGrant] = $tasks[$rid];
+    $pdo->beginTransaction();
+    $stmt = $pdo->prepare('SELECT * FROM player_profiles WHERE user_id = ? FOR UPDATE');
+    $stmt->execute([$uid]);
+    $row = $stmt->fetch();
+    $claimed = json_decode($row['claimed_rewards'], true) ?: [];
+    if ((int) $row[$column] < $target) {
+        $pdo->rollBack();
+        json_response(['ok' => false, 'error' => 'This task is not finished yet.'], 400);
     }
+    if (!in_array($rid, $claimed, true)) {
+        $claimed[] = $rid;
+        $newXp = (int) $row['xp'] + $xpGrant;
+        $pdo->prepare('UPDATE player_profiles SET claimed_rewards = ?, bp_cash = bp_cash + ?, xp = ?, level = ? WHERE user_id = ?')
+            ->execute([json_encode($claimed), $bpGrant, $newXp, (int) floor($newXp / 500) + 1, $uid]);
+    }
+    $pdo->commit();
 }
 
 json_response(['ok' => true, 'profile' => hydrate_player_bundle($pdo, $user)]);

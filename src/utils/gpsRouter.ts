@@ -1,4 +1,5 @@
 import { RoadSeg } from '../types';
+import { valleyRoute } from '../world/valleyStore';
 
 export interface GpsPoint {
   x: number;
@@ -90,6 +91,11 @@ export function computeGpsRoute(
   tx: number,
   tz: number
 ): GpsPoint[] {
+  // Roads only have names in the valley map, which has a planner for the whole street network
+  if (roads.length && roads[0].name !== undefined) {
+    const path = Math.hypot(tx - sx, tz - sz) < 12 ? null : valleyRoute(sx, sz, tx, tz);
+    return path ?? [{ x: sx, z: sz }, { x: tx, z: tz }];
+  }
   const direct: GpsPoint[] = [{ x: sx, z: sz }, { x: tx, z: tz }];
   if (!roads.length || Math.hypot(tx - sx, tz - sz) < 12) return direct;
 

@@ -1,4 +1,7 @@
+import { AppServer } from './AppServer';
+import { IS_APP, nodeUrl } from '../net/server';
 import { useEffect, useState } from 'react';
+import { fillScreen } from '../touch/input';
 import { soundEngine } from '../audio/soundEngine';
 import { createGuestProfile, loginAccount, registerAccount } from '../net/apiClient';
 import { CITY_LIST, CityId } from '../data/cities';
@@ -40,22 +43,17 @@ export function LoginOverlay({
   const [rooms, setRooms] = useState<RoomListItem[]>([]);
 
   useEffect(() => {
-    const customWs = (import.meta as unknown as { env?: { VITE_WS_URL?: string } }).env?.VITE_WS_URL;
-    const apiBase = customWs
-      ? customWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '')
-      : '';
     const load = () => {
-      fetch(`${apiBase}/api/rooms`)
+      fetch(nodeUrl('/api/rooms'))
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => { if (d?.rooms) setRooms(d.rooms); })
         .catch(() => {});
     };
     load();
-    const id = window.setInterval(load, 5000);
-    return () => window.clearInterval(id);
   }, []);
 
   const enterWithProfile = (profile: PlayerProfile) => {
+    fillScreen();
     soundEngine.init();
     onAuthenticated?.(profile);
     onJoin({
@@ -86,7 +84,7 @@ export function LoginOverlay({
       if (res.ok && res.profile) {
         enterWithProfile(res.profile);
       } else {
-        setAuthMsg(res.offline ? `${res.error} Use "Play as Guest" for local play.` : (res.error || 'Registration failed.'));
+        setAuthMsg((res.error || 'Registration failed.'));
       }
     } else {
       const res = await loginAccount(email.trim(), password);
@@ -94,7 +92,7 @@ export function LoginOverlay({
       if (res.ok && res.profile) {
         enterWithProfile(res.profile);
       } else {
-        setAuthMsg(res.offline ? `${res.error} Use "Play as Guest" for local play.` : (res.error || 'Login failed.'));
+        setAuthMsg((res.error || 'Login failed.'));
       }
     }
   };
@@ -232,6 +230,7 @@ export function LoginOverlay({
             Skip cloud login &amp; continue offline as Guest
           </button>
         )}
+        {IS_APP && <AppServer />}
       </form>
     </div>
   );

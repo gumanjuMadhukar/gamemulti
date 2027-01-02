@@ -5,8 +5,9 @@
   AddType model/gltf-binary .glb
   AddType application/wasm .wasm
   AddType image/ktx2 .ktx2
-  AddType application/octet-stream .hdr
+  AddType application/octet-stream .hdr .tile .bin
   AddType application/json .json
+  AddType application/manifest+json .webmanifest
 </IfModule>
 
 <IfModule mod_brotli.c>
@@ -21,6 +22,9 @@
   Header always set X-Content-Type-Options "nosniff"
   Header always set X-Frame-Options "SAMEORIGIN"
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  <FilesMatch "\.tile$">
+    Header set Cache-Control "public, max-age=604800"
+  </FilesMatch>
   <FilesMatch "\.(glb|wasm|ktx2|hdr|jpg|jpeg|png|webp)$">
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>
@@ -39,6 +43,13 @@
   # Pass Bearer Authorization header to PHP-FPM / FastCGI on cPanel
   RewriteCond %{HTTP:Authorization} .
   RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+  # Players returning from eSewa, Khalti or Stripe
+  RewriteRule ^pay/(esewa|khalti|stripe)/(er-[0-9a-f-]+)$ /api/pay_return.php?p=$1&k=$2 [L]
+
+  # Internal PHP files and the schema are not pages
+  RewriteRule ^api/(lib|sql)/ - [F,L]
+  RewriteRule ^api/config(\.local)?\.php$ - [F,L]
 
   # Leave WebSocket and PHP REST APIs untouched
   RewriteRule ^(ws|api)(/.*)?$ - [L]

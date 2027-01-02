@@ -1,332 +1,240 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { playerAct } from '../utils/playerAct';
+import { stir } from '../utils/matrices';
+import { touch } from '../touch/input';
+import { Ragdoll } from '../royale/ragdoll';
+import { isWoman, aimBone, isLoaded, loadPerson, Move, moveFor, paceOf, Person, PersonOptions, reachFor, TOWNSFOLK, Who } from './people';
 
-const RIDER_URL = '/assets/soldier.glb';
-const LOCAL_URL = '/assets/michelle.glb';
-
-type Bones = Record<string, THREE.Bone>;
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-/** Short bone names ("Hips", "LeftArm") for any Mixamo rig */
-function boneMap(root: THREE.Object3D): Bones {
-  const out: Bones = {};
-  root.traverse((o) => {
-    if ((o as THREE.Bone).isBone) out[o.name.replace(/^mixamorig:?/, '')] = o as THREE.Bone;
-  });
-  return out;
-}
-
-const qa = new THREE.Quaternion();
-const qb = new THREE.Quaternion();
-const va = new THREE.Vector3();
-const vb = new THREE.Vector3();
-
-/** Rotate `bone` so that its `child` lies in direction `dir` (model space, root at identity). */
-function aim(bone: THREE.Bone | undefined, child: THREE.Bone | undefined, dir: THREE.Vector3) {
-  if (!bone || !child) return;
-  bone.updateWorldMatrix(true, true);
-  bone.getWorldPosition(va);
-  child.getWorldPosition(vb);
-  qa.setFromUnitVectors(vb.sub(va).normalize(), dir.clone().normalize());
-  bone.getWorldQuaternion(qb);
-  qa.multiply(qb);
-  bone.parent!.getWorldQuaternion(qb).invert();
-  bone.quaternion.copy(qb.multiply(qa));
-}
-
-/** Two-bone IK: put the end of a limb on `target`, bending the joint towards `pole`. */
-function reach(upper: THREE.Bone, lower: THREE.Bone, end: THREE.Bone, target: THREE.Vector3, pole: THREE.Vector3) {
-  upper.updateWorldMatrix(true, true);
-  const s = upper.getWorldPosition(new THREE.Vector3());
-  const m = lower.getWorldPosition(new THREE.Vector3());
-  const e = end.getWorldPosition(new THREE.Vector3());
-  const a = s.distanceTo(m);
-  const b = m.distanceTo(e);
-  const to = target.clone().sub(s);
-  const d = Math.min(to.length(), (a + b) * 0.995);
-  to.normalize();
-  const along = (a * a - b * b + d * d) / (2 * d);
-  const side = pole.clone().addScaledVector(to, -pole.dot(to)).normalize();
-  const joint = s.clone().addScaledVector(to, along).addScaledVector(side, Math.sqrt(Math.max(0, a * a - along * along)));
-  aim(upper, lower, joint.clone().sub(s));
-  aim(lower, end, s.clone().addScaledVector(to, d).sub(joint));
+/** A person from the cast, loaded through Suspense */
+export function usePerson(who: Who, o: PersonOptions = {}) {
+  if (!isLoaded(who)) throw loadPerson(who);
+  const person = useMemo(() => new Person(who, o), [who, o.outfit, o.cap, o.height, o.dye]);
+  useEffect(() => () => person.dispose(), [person]);
+  return person;
 }
 
 type Pose = Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>;
-const capture = (b: Bones): Pose => new Map(Object.entries(b).map(([k, o]) => [k, { q: o.quaternion.clone(), p: o.position.clone() }]));
+const SIDES = [['L', -1], ['R', 1]] as const;
 
-/** Seated, kicking and punching poses are solved once against the motorcycle's grips and pegs. */
-function solveRide(template: THREE.Object3D, tpose: THREE.AnimationClip, attack: '' | 'punch' | 'kick'): Pose {
-  const m = cloneSkinned(template);
-  m.position.set(0, 0, 0);
-  m.rotation.set(0, 0, 0);
-  const mixer = new THREE.AnimationMixer(m);
-  mixer.clipAction(tpose).play();
-  mixer.setTime(0);
-  const b = boneMap(m);
-  m.updateMatrixWorld(true);
-  const hips = b.Hips;
-  hips.position.copy(hips.parent!.worldToLocal(V(0, 0.93, 0.26)));
-  aim(b.Spine, b.Spine1, V(0, 1, -0.2));
-  aim(b.Spine1, b.Spine2, V(0, 1, -0.36));
-  aim(b.Spine2, b.Neck, V(0, 1, -0.42));
-  aim(b.Neck, b.Head, V(0, 1, -0.25));
-  aim(b.Head, b.HeadTop_End, V(0, 1, 0.02));
-  for (const [side, sx] of [['Left', -1], ['Right', 1]] as const) {
-    const S = (n: string) => b[side + n];
-    const striking = side === 'Right' ? attack : '';
-    if (striking === 'punch') reach(S('Arm'), S('ForeArm'), S('Hand'), V(0.8, 1.35, -0.3), V(0.2, -1, 0.2));
-    else reach(S('Arm'), S('ForeArm'), S('Hand'), V(sx * 0.33, 1.13, -0.16), V(sx * 1, -0.75, 0.35));
-    if (striking === 'kick') reach(S('UpLeg'), S('Leg'), S('Foot'), V(0.88, 0.78, 0.05), V(0, 0.4, -1));
-    else reach(S('UpLeg'), S('Leg'), S('Foot'), V(sx * 0.2, 0.42, 0.18), V(sx * 0.22, 0.25, -1));
-    aim(S('Foot'), S('ToeBase'), striking === 'kick' ? V(0.7, 0.6, -0.4) : V(sx * 0.1, -0.22, -1));
-    for (const f of ['Index', 'Middle', 'Ring', 'Pinky']) {
-      aim(S('Hand' + f + '1'), S('Hand' + f + '2'), V(0, -0.35, -1));
-      aim(S('Hand' + f + '2'), S('Hand' + f + '3'), V(0, -1, -0.1));
-      aim(S('Hand' + f + '3'), S('Hand' + f + '4'), V(0, -0.4, 1));
-    }
-  }
-  return capture(b);
+function curl(p: Person, side: string, amount: number) {
+  for (const f of ['1', '2', '3', '4']) for (const [j, k] of [['', 0.7], ['1', 1], ['2', 0.8]] as const) p.bones[`${side}_Finger${f}${j}`]?.rotateZ(-amount * k);
 }
 
-const rideCache = new Map<string, Pose>();
+/** Seated, kicking and punching poses, solved once against the motorcycle's grips, seat and pegs */
+function solveRide(who: Who, attack: '' | 'punch' | 'kick'): Pose {
+  const m = new Person(who);
+  m.group.rotation.y = Math.PI;
+  m.play('idle', { fade: 0 });
+  m.update(0.01);
+  m.group.updateMatrixWorld(true);
+  const b = m.bones;
+  b.Root.position.copy(b.Root.parent!.worldToLocal(V(0, 0.94, 0.3)));
+  m.group.updateMatrixWorld(true);
+  aimBone(b.Spine, b.Spine1, V(0, 1, -0.22));
+  aimBone(b.Spine1, b.Spine2, V(0, 1, -0.3));
+  aimBone(b.Spine2, b.Neck, V(0, 1, -0.36));
+  aimBone(b.Neck, b.Head, V(0, 1, -0.3));
+  for (const [s, x] of SIDES) {
+    const striking = s === 'R' ? attack : '';
+    if (striking === 'punch') reachFor(b[`${s}_UpperArm`], b[`${s}_Forearm`], b[`${s}_Hand`], V(0.8, 1.35, -0.3), V(0.2, -1, 0.2));
+    else reachFor(b[`${s}_UpperArm`], b[`${s}_Forearm`], b[`${s}_Hand`], V(x * 0.34, 1.14, -0.12), V(x, -0.75, 0.35));
+    if (striking === 'kick') reachFor(b[`${s}_Thigh`], b[`${s}_Calf`], b[`${s}_Foot`], V(0.88, 0.78, 0.05), V(0, 0.4, -1));
+    else reachFor(b[`${s}_Thigh`], b[`${s}_Calf`], b[`${s}_Foot`], V(x * 0.19, 0.44, 0.2), V(x * 0.25, 0.25, -1));
+    aimBone(b[`${s}_Foot`], b[`${s}_Toe0`], striking === 'kick' ? V(0.7, 0.6, -0.4) : V(x * 0.1, -0.3, -1));
+    aimBone(b[`${s}_Hand`], b[`${s}_Finger2`], V(x * 0.1, -0.25, -1));
+    curl(m, s, 0.95);
+  }
+  return new Map(Object.entries(b).map(([k, o]) => [k, { q: o.quaternion.clone(), p: o.position.clone() }]));
+}
+const rides = new Map<string, Pose>();
 
-/** Rigged motorcyclist in armoured riding gear. Origin sits 0.72 m above the ground, facing -z. */
+let helmetGeo: { shell: THREE.BufferGeometry; visor: THREE.BufferGeometry; rim: THREE.BufferGeometry } | null = null;
+function helmet(color: string) {
+  helmetGeo ??= {
+    shell: new THREE.SphereGeometry(0.143, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.74).scale(0.94, 1.06, 1.1),
+    visor: new THREE.SphereGeometry(0.1455, 24, 10, Math.PI * 0.16, Math.PI * 0.68, Math.PI * 0.36, Math.PI * 0.22).scale(0.94, 1.06, 1.1),
+    rim: new THREE.TorusGeometry(0.103, 0.011, 8, 28).rotateX(Math.PI / 2).scale(0.94, 1, 1.1).translate(0, -0.104, 0)
+  };
+  const g = new THREE.Group();
+  const shell = new THREE.Mesh(helmetGeo.shell, new THREE.MeshStandardMaterial({ color, roughness: 0.22, metalness: 0.15 }));
+  shell.castShadow = true;
+  g.add(shell, new THREE.Mesh(helmetGeo.visor, new THREE.MeshStandardMaterial({ color: '#0a0d10', roughness: 0.06, metalness: 0.8 })), new THREE.Mesh(helmetGeo.rim, new THREE.MeshStandardMaterial({ color: '#15171a', roughness: 0.8 })));
+  return g;
+}
+
+const MOVES: Move[] = ['idle', 'walk', 'run', 'sprint'];
+
+/** The player and everyone on a motorcycle. Origin sits 0.72 m above the ground, facing -z. */
 export function NepaliRider({
-  speedRef, mountedRef, waveRef, attackRef, color = '#7f1d1d'
+  speedRef, mountedRef, waveRef, attackRef, color = '#7f1d1d', who = 'player', isPlayer = false
 }: {
   speedRef: React.MutableRefObject<number>;
   mountedRef: React.MutableRefObject<boolean>;
   waveRef: React.MutableRefObject<number>;
   attackRef?: React.MutableRefObject<'' | 'punch' | 'kick'>;
   color?: string;
+  who?: Who;
+  /** Follows what shops and conversations ask of the player's body */
+  isPlayer?: boolean;
 }) {
-  const { scene, animations } = useGLTF(RIDER_URL);
-  const rig = useMemo(() => {
-    const model = cloneSkinned(scene);
-    const tint = new THREE.Color(color).lerp(new THREE.Color('#8d8d8d'), 0.12);
-    const visors: THREE.Mesh[] = [];
-    model.traverse((o) => {
-      const mesh = o as THREE.SkinnedMesh;
-      if (!mesh.isMesh) return;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
-      if (/visor/i.test(mesh.name)) {
-        mat.color.set('#0b0d10');
-        mat.roughness = 0.08;
-        mat.metalness = 0.7;
-        visors.push(mesh);
-      } else {
-        // The source texture is skin-toned armour; keep only its light and dark, then dye it like fabric
-        mat.onBeforeCompile = (sh) => {
-          sh.uniforms.dye = { value: tint };
-          sh.fragmentShader = sh.fragmentShader
-            .replace('#include <common>', '#include <common>\nuniform vec3 dye;')
-            .replace('#include <map_fragment>', `#include <map_fragment>
-              float lum = dot(diffuseColor.rgb, vec3(.3, .59, .11));
-              diffuseColor.rgb = mix(vec3(.012), dye, smoothstep(.03, .42, lum)) * mix(.55, 1.25, smoothstep(.1, .7, lum));`);
-        };
-        mat.roughness = 0.72;
-        mat.metalness = 0.05;
-      }
-      mesh.material = mat;
-    });
-    const mixer = new THREE.AnimationMixer(model);
-    const act = Object.fromEntries(['Idle', 'Walk', 'Run'].map((n) => {
-      const a = mixer.clipAction(animations.find((c) => c.name === n)!);
-      a.play();
-      a.setEffectiveWeight(n === 'Idle' ? 1 : 0);
-      return [n, a];
-    }));
-    return { model, mixer, act, bones: boneMap(model) };
-  }, [scene, animations, color]);
+  const person = usePerson(who, { dye: color });
+  const gear = useMemo(() => {
+    const cap = helmet(color);
+    person.attach('Head', cap, V(0, 0.095, 0.02));
+    const hair = person.group.getObjectByName('hair');
+    const items = {
+      cash: new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.004, 0.07), new THREE.MeshStandardMaterial({ color: '#6f9a72', roughness: 0.9 })),
+      bag: new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.2, 0.09), new THREE.MeshStandardMaterial({ color: '#c9a25e', roughness: 0.95 })),
+      snack: new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.13, 0.03), new THREE.MeshStandardMaterial({ color: '#c0392b', roughness: 0.4 }))
+    };
+    for (const m of Object.values(items)) { m.visible = false; m.castShadow = true; person.hold(m); }
+    return { cap, hair, items };
+  }, [person, color]);
+  const poses = useMemo(() => Object.fromEntries((['', 'punch', 'kick'] as const).map((k) => {
+    const id = who + k;
+    if (!rides.has(id)) rides.set(id, solveRide(who, k));
+    return [k, rides.get(id)!];
+  })), [who]);
+  const namaste = useRef(0);
+  const stretch = useRef(0);
+  const doll = useRef<Ragdoll | null>(null);
+  const hand = useRef(new THREE.Vector3());
+  const giveUp = useRef(0);
+  const surrender = (dt: number) => {
+    giveUp.current = isPlayer && playerAct.arrested ? Math.min(1, giveUp.current + dt * 1.6) : 0;
+    if (!giveUp.current) return;
+    const b = person.bones, g = person.group, k = THREE.MathUtils.smoothstep(giveUp.current, 0, 1);
+    g.updateWorldMatrix(true, true);
+    const turn = g.getWorldQuaternion(new THREE.Quaternion()), head = b.Head.getWorldPosition(new THREE.Vector3());
+    for (const [side, s] of [['L', 1], ['R', -1]] as const) reachFor(b[`${side}_UpperArm`], b[`${side}_Forearm`], b[`${side}_Hand`], V(s * 0.13, 0.07, -0.07).applyQuaternion(turn).add(head), V(s, 0.15, 0.1).applyQuaternion(turn).normalize(), k);
+  };
 
-  const poses = useMemo(() => {
-    const tpose = animations.find((c) => c.name === 'TPose')!;
-    return Object.fromEntries((['', 'punch', 'kick'] as const).map((k) => {
-      if (!rideCache.has(k)) rideCache.set(k, solveRide(scene, tpose, k));
-      return [k, rideCache.get(k)!];
-    }));
-  }, [scene, animations]);
-
-  useEffect(() => {
-    Object.values(rig.act).forEach((a) => a.play());
-    return () => { rig.mixer.stopAllAction(); };
-  }, [rig]);
-
-  useFrame((state, rawDt) => {
+  useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
-    const { bones, mixer, act } = rig;
+    if (isPlayer && playerAct.fallen) {
+      if (!doll.current) {
+        const g = person.group.getWorldQuaternion(new THREE.Quaternion()), v = Math.min(9, Math.abs(speedRef.current));
+        gear.cap.visible = mountedRef.current;
+        doll.current = new Ragdoll(person, V(0, 0.4, -1.6).applyQuaternion(g), V(0, 0, v).applyQuaternion(g), () => 0);
+      }
+      doll.current.step(dt);
+      return;
+    }
+    doll.current = null;
+    const riding = mountedRef.current;
+    gear.cap.visible = riding;
+    if (gear.hair) gear.hair.visible = !riding;
     const atk = attackRef?.current || '';
-    if (mountedRef.current) {
+    const b = person.bones;
+    if (riding) {
       const pose = poses[atk];
       const k = 1 - Math.exp(-16 * dt);
-      for (const name in bones) {
-        const t = pose.get(name);
-        if (!t) continue;
-        bones[name].quaternion.slerp(t.q, k);
-        bones[name].position.lerp(t.p, k);
-      }
+      for (const [n, t] of pose) { b[n].quaternion.slerp(t.q, k); b[n].position.lerp(t.p, k); }
+      surrender(dt);
       return;
     }
     const v = Math.abs(speedRef.current);
-    const run = THREE.MathUtils.clamp((v - 3.6) / 2, 0, 1);
-    const walk = THREE.MathUtils.clamp(v / 1.2, 0, 1) * (1 - run);
-    const ease = 1 - Math.exp(-10 * dt);
-    const w: Record<string, number> = { Idle: 1 - walk - run, Walk: walk, Run: run };
-    for (const n in act) act[n].setEffectiveWeight(THREE.MathUtils.lerp(act[n].getEffectiveWeight(), w[n], ease));
-    act.Walk.timeScale = Math.sign(speedRef.current || 1) * Math.max(0.7, v / 1.9);
-    act.Run.timeScale = Math.max(0.7, v / 5.4);
-    mixer.update(dt);
+    let move: Move;
+    let rate = 1;
+    if (isPlayer && playerAct.arrested) move = giveUp.current < 1 ? 'idle' : 'crouch';
+    else if (isPlayer && playerAct.move) {
+      move = playerAct.move;
+      playerAct.left -= dt;
+      if (playerAct.left <= 0) { playerAct.move = null; playerAct.hold = null; }
+    } else if (isPlayer && playerAct.crouch && v < 0.3) move = 'crouch';
+    else if (isPlayer && playerAct.air) { move = 'sprint'; rate = 0.25; }
+    else {
+      move = MOVES[v < 0.25 ? 0 : v < 2.6 ? 1 : v < 6.2 ? 2 : 3];
+      if (v >= 0.25) rate = (Math.sign(speedRef.current) || 1) * THREE.MathUtils.clamp(v / paceOf(move), 0.6, 1.9);
+    }
+    if (isPlayer) for (const k in gear.items) gear.items[k as keyof typeof gear.items].visible = playerAct.hold === k;
+    person.play(move, { fade: isPlayer && playerAct.arrested ? 0.6 : 0.22, speed: rate });
+    person.update(dt);
+    surrender(dt);
 
-    const { RightArm, RightForeArm, RightHand, RightUpLeg, RightLeg, RightFoot, Spine } = bones;
-    if (waveRef.current > 0 || atk) {
-      // Offsets are in the rider's own space, then turned to face the way the rider is heading
-      rig.model.getWorldQuaternion(qa);
-      const heading = qa.clone();
-      const at = (x: number, y: number, z: number) => V(x, y, z).applyQuaternion(heading);
-      const from = (o: THREE.Bone, x: number, y: number, z: number) => o.getWorldPosition(new THREE.Vector3()).add(at(x, y, z));
-      if (atk === 'kick') reach(RightUpLeg, RightLeg, RightFoot, from(RightUpLeg, 0.05, 0.05, -0.85), at(0, 1, -0.2));
-      else if (atk === 'punch') reach(RightArm, RightForeArm, RightHand, from(RightArm, -0.12, 0.02, -0.46), at(0.4, -1, 0));
-      else {
-        Spine.rotateX(-0.12);
-        reach(RightArm, RightForeArm, RightHand, from(RightArm, -0.08, 0.2 + Math.sin(state.clock.elapsedTime * 9) * 0.04, -0.28), at(1, -0.6, 0));
+    if (isPlayer) {
+      stretch.current = THREE.MathUtils.damp(stretch.current, playerAct.reach, 7, dt);
+      if (stretch.current > 0.01) {
+        person.group.updateWorldMatrix(true, true);
+        reachFor(b.R_UpperArm, b.R_Forearm, b.R_Hand, person.group.localToWorld(V(-0.1, 1.17, 0.62)), V(0, -1, 0), stretch.current);
       }
+      const h = b.R_Hand.getWorldPosition(hand.current);
+      Object.assign(playerAct.hand, { x: h.x, y: h.y, z: h.z });
+    }
+    namaste.current = THREE.MathUtils.damp(namaste.current, waveRef.current > 0 ? 1 : 0, 8, dt);
+    if (namaste.current < 0.02 && !atk) return;
+    // Targets are in the person's own space, then turned to face the way they are heading
+    const g = person.group;
+    g.updateWorldMatrix(true, true);
+    const turn = g.getWorldQuaternion(new THREE.Quaternion());
+    const at = (x: number, y: number, z: number) => g.localToWorld(V(x, y, z));
+    const dir = (x: number, y: number, z: number) => V(x, y, z).applyQuaternion(turn);
+    if (atk === 'kick') reachFor(b.R_Thigh, b.R_Calf, b.R_Foot, at(-0.1, 1.0, 0.85), dir(0, 1, 0.2));
+    else if (atk === 'punch') reachFor(b.R_UpperArm, b.R_Forearm, b.R_Hand, at(-0.06, 1.46, 0.62), dir(-0.4, -1, 0));
+    else for (const [s, x] of SIDES) {
+      // Palms together in front of the chest
+      reachFor(b[`${s}_UpperArm`], b[`${s}_Forearm`], b[`${s}_Hand`], at(-x * 0.035, 1.24, 0.27), dir(-x, -0.9, -0.1), namaste.current);
+      if (namaste.current > 0.5) aimBone(b[`${s}_Hand`], b[`${s}_Finger2`], dir(0, 1, 0.12));
     }
   });
 
   return (
-    <group position={[0, -0.72, 0]}>
-      <primitive object={rig.model} />
+    <group position={[0, -0.72, 0]} rotation={[0, Math.PI, 0]}>
+      <primitive object={person.group} />
     </group>
   );
 }
 
-/** Re-express the rider rig's clips on the civilian rig, matching world-space motion from T-pose to T-pose. */
-function retarget(src: THREE.Object3D, srcAnims: THREE.AnimationClip[], dst: THREE.Object3D, dstAnims: THREE.AnimationClip[], name: string) {
-  const s = cloneSkinned(src);
-  const d = cloneSkinned(dst);
-  const sm = new THREE.AnimationMixer(s);
-  const dm = new THREE.AnimationMixer(d);
-  const rest = (m: THREE.AnimationMixer, clips: THREE.AnimationClip[], root: THREE.Object3D) => {
-    m.clipAction(clips.find((c) => c.name === 'TPose')!).play();
-    m.setTime(0);
-    root.updateMatrixWorld(true);
-  };
-  rest(sm, srcAnims, s);
-  rest(dm, dstAnims, d);
-  const sb = boneMap(s);
-  const db = boneMap(d);
-  const names = Object.keys(db).filter((n) => sb[n] && !/Hand.+\d$/.test(n));
-  const wq = (o: THREE.Object3D) => o.getWorldQuaternion(new THREE.Quaternion());
-  const sRest = Object.fromEntries(names.map((n) => [n, wq(sb[n]).invert()]));
-  const dRest = Object.fromEntries(names.map((n) => [n, wq(db[n])]));
-  const hipRest = db.Hips.getWorldPosition(new THREE.Vector3());
-  const sHip0 = sb.Hips.getWorldPosition(new THREE.Vector3()).y;
-  // The two rigs face opposite ways
-  const turn = new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), Math.PI);
+const here = new THREE.Vector3();
 
-  sm.stopAllAction();
-  const clip = srcAnims.find((c) => c.name === name)!;
-  sm.clipAction(clip).play();
-  const N = Math.max(12, Math.round(clip.duration * 24));
-  const times: number[] = [];
-  const q: Record<string, number[]> = Object.fromEntries(names.map((n) => [n, []]));
-  const hip: number[] = [];
-  for (let i = 0; i <= N; i++) {
-    const t = (i / N) * clip.duration * 0.9999;
-    times.push(t);
-    sm.setTime(t);
-    s.updateMatrixWorld(true);
-    // boneMap order is parent-first, so each parent is final before its children are solved
-    for (const n of names) {
-      const world = turn.clone().multiply(wq(sb[n]).multiply(sRest[n])).multiply(turn.clone().invert()).multiply(dRest[n]);
-      db[n].quaternion.copy(wq(db[n].parent!).invert().multiply(world));
-      db[n].updateMatrixWorld(true);
-      q[n].push(...db[n].quaternion.toArray());
-    }
-    const y = sb.Hips.getWorldPosition(new THREE.Vector3()).y / sHip0;
-    hip.push(...db.Hips.parent!.worldToLocal(V(hipRest.x, hipRest.y * y, hipRest.z)).toArray());
-  }
-  const tracks: THREE.KeyframeTrack[] = names.map((n) => new THREE.QuaternionKeyframeTrack(`${db[n].name}.quaternion`, times, q[n]));
-  tracks.push(new THREE.VectorKeyframeTrack(`${db.Hips.name}.position`, times, hip));
-  return new THREE.AnimationClip(name, clip.duration, tracks);
+interface LocalProps { walking?: boolean; variant?: number; phase?: number; who?: Who; move?: Move; pace?: number; cap?: boolean; outfit?: number }
+
+/** Somebody in the street. Faces +z. Each person loads on their own, so nothing around them has to wait. */
+export function LocalPerson(p: LocalProps) {
+  return <Suspense fallback={null}><Local {...p} /></Suspense>;
 }
 
-const localClips: Record<string, THREE.AnimationClip> = {};
-const outfits: (THREE.Texture | null)[] = [];
-const OUTFIT_HUES: [number, number][] = [[0.6, 0.35], [0.98, 0.5], [0.42, 0.3], [0.08, 0.3], [0.74, 0.28], [0.55, 0.08]];
+const VOICE: Partial<Record<Who, 'child' | 'elderMan' | 'elderWoman'>> = { boy: 'child', elder: 'elderMan', uncle: 'elderMan', aama: 'elderWoman' };
+/** How the person drawn for this number should sound */
+export const voiceOfVariant = (v: number) => { const w = TOWNSFOLK[((v % TOWNSFOLK.length) + TOWNSFOLK.length) % TOWNSFOLK.length]; return VOICE[w] ?? (isWoman(w) ? 'woman' as const : 'man' as const); };
 
-/** Recolour the saturated yellow of the source outfit so passers-by do not all dress alike. */
-function outfit(map: THREE.Texture, i: number) {
-  if (outfits[i]) return outfits[i]!;
-  const c = document.createElement('canvas');
-  c.width = c.height = 512;
-  const ctx = c.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(map.image as CanvasImageSource, 0, 0, 512, 512);
-  const data = ctx.getImageData(0, 0, 512, 512);
-  const p = data.data;
-  const col = new THREE.Color();
-  const hsl = { h: 0, s: 0, l: 0 };
-  const [h, s] = OUTFIT_HUES[i];
-  for (let k = 0; k < p.length; k += 4) {
-    if (p[k] < 90 || p[k + 1] < p[k] * 0.55 || p[k + 2] > p[k] * 0.55) continue;
-    col.setRGB(p[k] / 255, p[k + 1] / 255, p[k + 2] / 255).getHSL(hsl);
-    col.setHSL(h, s, hsl.l * 0.72);
-    p[k] = col.r * 255;
-    p[k + 1] = col.g * 255;
-    p[k + 2] = col.b * 255;
-  }
-  ctx.putImageData(data, 0, 0);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.flipY = map.flipY;
-  outfits[i] = t;
-  return t;
-}
-
-/** Passer-by with proper walk and idle motion. Faces +z. */
-export function LocalPerson({ walking = false, variant = 0, phase = 0 }: { walking?: boolean; variant?: number; phase?: number }) {
-  const rider = useGLTF(RIDER_URL);
-  const local = useGLTF(LOCAL_URL);
-  const group = useRef<THREE.Group>(null);
-  const rig = useMemo(() => {
-    for (const n of ['Walk', 'Idle']) localClips[n] ??= retarget(rider.scene, rider.animations, local.scene, local.animations, n);
-    const model = cloneSkinned(local.scene);
-    model.traverse((o) => {
-      const mesh = o as THREE.SkinnedMesh;
-      if (!mesh.isMesh) return;
-      mesh.castShadow = true;
-      const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
-      if (mat.map) mat.map = outfit(mat.map, variant % OUTFIT_HUES.length);
-      mesh.material = mat;
-    });
-    const mixer = new THREE.AnimationMixer(model);
-    return { model, mixer, action: mixer.clipAction(localClips[walking ? 'Walk' : 'Idle']) };
-  }, [rider, local, walking, variant]);
+function Local({ walking = false, variant = 0, phase = 0, who, move, pace = 1.3, cap, outfit }: LocalProps) {
+  const name = who ?? TOWNSFOLK[((variant % TOWNSFOLK.length) + TOWNSFOLK.length) % TOWNSFOLK.length];
+  const person = usePerson(name, {
+    outfit: outfit ?? Math.floor(variant / TOWNSFOLK.length) + (variant % 3),
+    cap: cap ?? (name === 'uncle' || (name === 'hari' && variant % 2 === 0)),
+    height: name === 'boy' ? 1 : 0.9 + ((variant * 37) % 9) / 100
+  });
+  const wanted: Move = move ?? (walking ? (variant % 2 ? 'walk2' : 'walk') : (['idle', 'talk', 'listen', 'look', 'phone', 'wait', 'talk2'] as Move[])[variant % 7]);
   useEffect(() => {
-    rig.action.play();
-    rig.mixer.setTime(phase);
-    return () => { rig.mixer.stopAllAction(); };
-  }, [rig, phase]);
+    const m = moveFor(name, wanted);
+    person.play(wanted, { from: phase, speed: walking ? pace / paceOf(m) : 1 });
+  }, [person, name, wanted, phase, walking, pace]);
 
+  const owed = useRef(0);
+  const turn = useRef(variant % 4);
   useFrame(({ camera }, dt) => {
-    if (!group.current) return;
-    const d = group.current.getWorldPosition(va).distanceTo(camera.position);
-    group.current.visible = d < 75;
-    if (d < 75) rig.mixer.update(Math.min(dt, 0.05));
+    const d = person.group.getWorldPosition(here).distanceTo(camera.position);
+    // Nobody sees the people beside and behind the camera move; the nearest still throw shadows into the picture
+    const eye = camera as THREE.PerspectiveCamera;
+    here.applyMatrix4(eye.matrixWorldInverse);
+    const slope = Math.tan((eye.fov * Math.PI) / 360) * eye.aspect;
+    const seen = d < (touch.on ? 7 : 16) || (here.z < 2.5 && Math.abs(here.x) < -here.z * slope + 3.5);
+    person.group.visible = d < 85 && seen;
+    owed.current = Math.min(0.4, owed.current + Math.min(dt, 0.05));
+    if (d > 85) { owed.current = 0; return; }
+    if (!seen) return;
+    // People further away move at a lower frame rate, which nobody can see but the processor feels
+    turn.current = (turn.current + 1) % (d > 45 ? 4 : d > (touch.on ? 12 : 22) ? 2 : 1);
+    if (turn.current) return;
+    person.shadows(d < (touch.on ? 16 : 30));
+    person.update(owed.current);
+    stir(person.model);
+    owed.current = 0;
   });
-  return (
-    <group ref={group} scale={0.93 + ((variant * 37) % 10) / 100}>
-      <primitive object={rig.model} />
-    </group>
-  );
+  return <primitive object={person.group} />;
 }
-
-useGLTF.preload(RIDER_URL);
-useGLTF.preload(LOCAL_URL);

@@ -11,7 +11,7 @@ if (!$action && isset($body['action'])) $action = (string) $body['action'];
 try {
     $pdo = get_pdo();
 } catch (Throwable $e) {
-    json_response(['ok' => false, 'error' => 'Database connection failed. Configure api/config.php for MySQL.'], 503);
+    json_response(['ok' => false, 'error' => 'Database connection failed. Set the credentials in api/config.local.php.'], 503);
 }
 
 if ($method === 'GET' && $action === 'me') {
@@ -42,6 +42,9 @@ if (strlen($password) < 6) {
 }
 
 if ($action === 'register') {
+    if (!within_limit($pdo, 'register', client_ip(), 20, 3600)) {
+        json_response(['ok' => false, 'error' => 'Too many new accounts from this network. Please try again later.'], 429);
+    }
     $username = trim((string) ($body['username'] ?? ''));
     if (!preg_match('/^[A-Za-z0-9_]{3,20}$/', $username)) {
         json_response(['ok' => false, 'error' => 'Username must be 3–20 chars (letters, numbers, underscore).'], 400);
@@ -60,6 +63,12 @@ if ($action === 'register') {
         $ins = $pdo->prepare('INSERT INTO users (email, username, password_hash, last_login_at) VALUES (?, ?, ?, NOW())');
         $ins->execute([$email, $username, $hash]);
         $uid = (int) $pdo->lastInsertId();
+
+        // Only scripts/local.mjs sets this, on a developer's own computer: whoever signs up first there runs the place
+        if (getenv('EMPIRE_FIRST_ADMIN') === '1' && in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)
+            && (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn() === 0) {
+            $pdo->prepare("UPDATE users SET role = 'admin' WHERE id = ?")->execute([$uid]);
+        }
 
         $pdo->prepare('INSERT INTO player_profiles (user_id, equipped_loadout, claimed_rewards) VALUES (?, ?, ?)')->execute([
             $uid,
@@ -99,17 +108,24 @@ if ($action === 'register') {
 }
 
 if ($action === 'login') {
-    $stmt = $pdo->prepare('SELECT id, email, username, password_hash FROM users WHERE email = ? LIMIT 1');
+    // Counted per account and network, so nobody can lock another player out from elsewhere
+    $who = $email . '|' . client_ip();
+    if (!within_limit($pdo, 'login', $who, 8, 900)) {
+        json_response(['ok' => false, 'error' => 'Too many attempts. Wait 15 minutes and try again.'], 429);
+    }
+    $stmt = $pdo->prepare('SELECT id, email, username, password_hash, role, ban_status, ban_until, ban_reason FROM users WHERE email = ? LIMIT 1');
     $stmt->execute([$email]);
     $user = $stmt->fetch();
     if (!$user || !password_verify($password, $user['password_hash'])) {
         json_response(['ok' => false, 'error' => 'Invalid email or password.'], 401);
     }
+    reject_if_banned($user);
+    clear_limit($pdo, 'login', $who);
 
     $pdo->prepare('UPDATE users SET last_login_at = NOW() WHERE id = ?')->execute([$user['id']]);
     $token = bin2hex(random_bytes(32));
-    $pdo->prepare('INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 30 DAY))')
-        ->execute([$user['id'], hash('sha256', $token)]);
+    $pdo->prepare('INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))')
+        ->execute([$user['id'], hash('sha256', $token), $user['role'] === 'player' ? 720 : 12]); // staff sign in daily
 
     json_response(['ok' => true, 'token' => $token, 'profile' => hydrate_player_bundle($pdo, $user)]);
 }

@@ -28,7 +28,7 @@ export function StaticBatch({ children, rebuildKey }: { children: ReactNode; reb
       const lit = m.type === 'MeshStandardMaterial';
       const glow = lit && m.emissiveIntensity > 0 && m.emissive.getHex() !== 0;
       const key = [
-        m.type, m.side, m.transparent, m.opacity, m.map?.uuid, m.normalMap?.uuid, m.alphaTest,
+        m.type, m.side, m.transparent, m.opacity, m.map?.uuid, m.normalMap?.uuid, m.alphaTest, m.toneMapped,
         lit ? `${round(m.roughness)}|${round(m.metalness)}` : '',
         glow ? `${m.emissive.getHexString()}|${m.emissiveIntensity}` : ''
       ].join();

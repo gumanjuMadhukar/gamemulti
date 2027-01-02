@@ -1,5 +1,7 @@
+import { apiUrl } from './server';
 import { EquippedLoadout, InventoryCategory, MatchMode, PlayerProfile, PostMatchSummary, TeamSize, UserSettings } from '../types';
 import { computeLocalRpDelta, DEFAULT_LOADOUT, DEFAULT_SETTINGS, rankTierOf } from '../utils/ranks';
+import { normalizeSettings } from '../utils/settingsShape';
 
 const TOKEN_KEY = 'empire.auth.token.v1';
 const LOCAL_PROFILE_KEY = 'empire.local.profile.v1';
@@ -23,7 +25,7 @@ export function createGuestProfile(username = 'Operator'): PlayerProfile {
       return {
         ...parsed,
         username: username !== 'Operator' ? username : parsed.username,
-        userSettings: { ...DEFAULT_SETTINGS, ...parsed.userSettings, keybinds: { ...DEFAULT_SETTINGS.keybinds, ...(parsed.userSettings?.keybinds || {}) } },
+        userSettings: normalizeSettings(parsed.userSettings),
         equippedLoadout: { ...DEFAULT_LOADOUT, ...parsed.equippedLoadout, weaponSkins: { ...DEFAULT_LOADOUT.weaponSkins, ...(parsed.equippedLoadout?.weaponSkins || {}) } }
       };
     }
@@ -67,13 +69,13 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<{ ok: t
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init.headers as Record<string, string> || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
   try {
-    const res = await fetch(url, { ...init, headers });
+    const res = await fetch(apiUrl(url), { ...init, headers });
     const ct = res.headers.get('content-type') || '';
     if (!ct.includes('application/json')) {
-      return { ok: false, error: 'PHP API backend not reachable on this host.', offline: true };
+      return { ok: false, error: 'Accounts are switched off on this server. On your own computer, start the game with “npm run local” to sign in, or play as a guest.', offline: true };
     }
     const json = await res.json();
-    if (!res.ok || !json?.ok) return { ok: false, error: json?.error || `HTTP ${res.status}` };
+    if (!res.ok || !json?.ok) return { ok: false, error: json?.error || `HTTP ${res.status}`, offline: !!json?.offline };
     return { ok: true, data: json as T };
   } catch {
     return { ok: false, error: 'Offline mode — using local browser cloud cache.', offline: true };
@@ -152,9 +154,11 @@ export async function purchaseCosmetic(profile: PlayerProfile, itemId: string, c
   if (!profile.isGuest && getAuthToken()) {
     const r = await apiFetch<{ profile: PlayerProfile }>('/api/profile.php', {
       method: 'POST',
-      body: JSON.stringify({ section: 'unlock_item', itemId, category, costBp })
+      body: JSON.stringify({ section: 'unlock_item', itemId, costBp })
     });
-    if (r.ok) { saveLocalProfile(r.data.profile); return r.data.profile; }
+    if (!r.ok) return null;
+    saveLocalProfile(r.data.profile);
+    return r.data.profile;
   }
   const has = profile.ownedInventory.some((i) => i.itemId === itemId);
   const next: PlayerProfile = {
@@ -171,9 +175,11 @@ export async function claimSeasonReward(profile: PlayerProfile, rewardId: string
   if (!profile.isGuest && getAuthToken()) {
     const r = await apiFetch<{ profile: PlayerProfile }>('/api/profile.php', {
       method: 'POST',
-      body: JSON.stringify({ section: 'claim_reward', rewardId, bp, xp })
+      body: JSON.stringify({ section: 'claim_reward', rewardId })
     });
-    if (r.ok) { saveLocalProfile(r.data.profile); return r.data.profile; }
+    if (!r.ok) return profile;
+    saveLocalProfile(r.data.profile);
+    return r.data.profile;
   }
   const nextXp = profile.xp + xp;
   const next: PlayerProfile = {

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Empire Rule</string>
+    <string name="title_activity_main">Empire Rule</string>
+    <string name="package_name">np.com.madhukargumanju.empirerule</string>
+    <string name="custom_url_scheme">np.com.madhukargumanju.empirerule</string>
+</resources>

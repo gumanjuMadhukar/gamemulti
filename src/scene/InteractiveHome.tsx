@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { LampSpot } from './LampPool';
 import * as THREE from 'three';
 import { HOME_BOUNDS } from '../data/kathmandu';
 import { HomeState } from '../types';
@@ -114,8 +115,8 @@ export function InteractiveHome({
 
   return (
     <group name="newari-interactive-home">
-      <pointLight position={[cx - 1.5, 2.7, cz]} color="#ffd599" intensity={6} distance={10} decay={2} />
-      <pointLight position={[cx, floorH + 2.7, cz]} color="#ffd599" intensity={6} distance={10} decay={2} />
+      <LampSpot position={[cx - 1.5, 2.7, cz]} color="#ffd599" intensity={6} distance={10} />
+      <LampSpot position={[cx, floorH + 2.7, cz]} color="#ffd599" intensity={6} distance={10} />
       <StaticBatch>
       {/* Ground floor interior stone/timber floor */}
       <mesh position={[cx, 0.04, cz]} receiveShadow>

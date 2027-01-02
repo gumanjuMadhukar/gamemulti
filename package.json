@@ -11,7 +11,10 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "start": "node server.mjs"
+    "app": "node scripts/app.mjs",
+    "start": "node server.mjs",
+    "local": "node scripts/local.mjs",
+    "local:admin": "node scripts/local.mjs admin"
   },
   "dependencies": {
     "@react-three/drei": "^9.120.4",
@@ -24,6 +27,9 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/cli": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.5",
     "@types/three": "^0.170.0",

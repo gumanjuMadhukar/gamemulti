@@ -1,0 +1,9 @@
+{
+  "appId": "np.com.madhukargumanju.empirerule",
+  "appName": "Empire Rule",
+  "webDir": "dist-app",
+  "backgroundColor": "#0b0f14",
+  "android": { "allowMixedContent": true, "backgroundColor": "#0b0f14" },
+  "plugins": { "SystemBars": { "insetsHandling": "disable", "hidden": true } },
+  "ios": { "backgroundColor": "#0b0f14", "contentInset": "never" }
+}

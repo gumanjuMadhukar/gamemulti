@@ -3,9 +3,9 @@ import { CityId } from './data/cities';
 export type TimeMode = 'morning' | 'golden' | 'dusk' | 'night' | 'vice';
 export type WeatherMode = 'clear' | 'rain' | 'mist';
 export type CameraMode = 'chase' | 'close' | 'fpv';
-export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena' | 'Vice City' | 'Helicopter';
+export type GameMode = 'Free Ride' | 'Checkpoint Race' | 'Collect & Earn' | 'Battle Arena' | 'Classic Battle' | 'Vice City' | 'Helicopter';
 
-export type MatchMode = 'classic' | 'ranked' | 'arcade';
+export type MatchMode = 'tdm' | 'classic' | 'ranked' | 'arcade';
 export type TeamSize = 'solo' | 'duo' | 'squad';
 export type FireMode = 'auto' | 'semi';
 export type SurfaceType = 'concrete' | 'wood' | 'metal' | 'dirt' | 'player';
@@ -26,6 +26,10 @@ export interface RoadSeg {
   width: number;
   /** Open to motor traffic, not a footpath or steps */
   drivable: boolean;
+  /** Optional unpaved surface flag used by valley streaming */
+  earth?: boolean;
+  /** Optional street name */
+  name?: string;
 }
 
 export interface BuildingFootprint {
@@ -128,16 +132,57 @@ export interface Keybinds {
   sprint: string;
   jump: string;
   crouch: string;
-  prone: string;
-  leanLeft: string;
-  leanRight: string;
   freeLook: string;
   reload: string;
   fireMode: string;
   interact: string;
+  vehicle: string;
+  heal: string;
+  melee: string;
+  grenade: string;
+  holster: string;
 }
 
+export type TouchGesture = 'none' | 'aim' | 'jump' | 'crouch' | 'reload' | 'heal' | 'view';
+
 export interface UserSettings {
+  /** Which version of these settings was saved */
+  v: number;
+  /** smaa smooths the finished picture; msaa samples every edge four times; max does both */
+  aa: 'off' | 'smaa' | 'msaa' | 'max';
+  /** Lower the resolution for a moment when the frame rate drops */
+  dynamicRes: boolean;
+  style: 'classic' | 'colorful' | 'realistic' | 'soft' | 'movie';
+  brightness: number;
+  filmEffects: boolean;
+  fov: number;
+  drawDistance: number;
+  showRadar: boolean;
+  voiceVol: number;
+  touchSens: number;
+  /** How much further a quick swipe turns than a slow one; 0 is the same */
+  touchAccel: number;
+  /** fixed stays in place, float appears under the thumb, follow also comes along with it */
+  stickMode: 'fixed' | 'float' | 'follow';
+  touchAim: 'tap' | 'hold' | 'both';
+  /** Steering on a touch screen: with the stick, or with two arrows */
+  touchDrive: 'stick' | 'buttons';
+  touchOpacity: number;
+  /** A second fire button for the left hand */
+  leftFire: boolean;
+  haptics: boolean;
+  doubleTap: TouchGesture;
+  twoFingerTap: TouchGesture;
+  vehicleSens: number;
+  adsSens: number;
+  adsToggle: boolean;
+  mouseSteer: boolean;
+  gyro: 'off' | 'scope' | 'always';
+  gyroSens: number;
+  gyroAdsSens: number;
+  gyroScopeSens: number;
+  gyroInvertY: boolean;
+  gyroSteer: boolean;
   quality: 'low' | 'medium' | 'high';
   renderScale: number;
   shadows: boolean;

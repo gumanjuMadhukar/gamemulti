@@ -1,95 +1,116 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { useAnimations, useGLTF } from '@react-three/drei';
+import { useAnimations, useGLTF, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { BuildingFootprint } from '../types';
 import { hitsBuilding, hitsMonument } from '../utils/collision';
+import { heard, playWorldSound, WorldSoundKind } from '../audio/worldSounds';
+import { ride } from '../utils/rideState';
 
-/** Sculpted Kathmandu street cow with gentle head-nod idle animation */
-export function StreetCow({ x, z, yaw = 0, coat = '#ddd5c7' }: { x: number; z: number; yaw?: number; coat?: string }) {
-  const headRef = useRef<THREE.Group>(null);
-  useFrame((state) => {
-    if (headRef.current) {
-      headRef.current.rotation.x = Math.sin(state.clock.elapsedTime * 0.9 + x) * 0.08 + 0.1;
+/** Animals from Microsoft Rocketbox (MIT licence), moved by turning their bones. Origin between the feet, facing +z. */
+export type Beast = 'cow' | 'cow2' | 'dog' | 'dog2' | 'goat' | 'rooster' | 'hen' | 'bird';
+type Habit = 'stand' | 'graze' | 'peck' | 'walk';
+const BIRDS = new Set<Beast>(['rooster', 'hen', 'bird']);
+
+function BeastBody({ kind, habit, seed, scale }: { kind: Beast; habit: Habit; seed: number; scale: number }) {
+  const { scene } = useGLTF(`/assets/animals/${kind}.glb`);
+  const map = useTexture(`/assets/animals/${kind}.jpg`);
+  const grp = useRef<THREE.Group>(null);
+  const body = useMemo(() => {
+    map.flipY = false;
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.needsUpdate = true;
+    const model = cloneSkinned(scene);
+    const bones: Record<string, THREE.Object3D> = {};
+    model.traverse((o) => {
+      if ((o as THREE.Bone).isBone) bones[o.name] = o;
+      const m = o as THREE.SkinnedMesh;
+      if (!m.isSkinnedMesh) return;
+      m.material = new THREE.MeshStandardMaterial({ map, roughness: 0.9 });
+      m.castShadow = m.receiveShadow = true;
+      m.frustumCulled = false;
+    });
+    const rest = new Map(Object.values(bones).map((b) => [b, b.quaternion.clone()]));
+    return { model, bones, rest };
+  }, [scene, map]);
+  const here = useRef(new THREE.Vector3()).current;
+
+  useFrame(({ clock, camera }) => {
+    if (!grp.current) return;
+    const d = grp.current.getWorldPosition(here).distanceTo(camera.position);
+    grp.current.visible = d < 90;
+    if (d > 60) return;
+    const t = clock.elapsedTime + seed * 7.3;
+    const { bones: b, rest } = body;
+    /** Bones of this skeleton bend around their own z axis, and swing sideways around y */
+    const bend = (n: string, z: number, y = 0) => { const o = b[n]; if (o) { o.quaternion.copy(rest.get(o)!); if (z) o.rotateZ(z); if (y) o.rotateY(y); } };
+    const wag = Math.sin(t * (kind.startsWith('dog') ? 9 : 1.7)) * (kind.startsWith('dog') ? 0.35 : 0.22);
+    for (const n of ['Tail', 'Tail1', 'Tail2', 'Tail3']) bend(n, 0, wag * 0.6);
+    if (BIRDS.has(kind)) {
+      const beat = Math.max(0, Math.sin(t * 1.3)) > 0.35 ? Math.abs(Math.sin(t * 6.5)) : 0;
+      const down = habit === 'peck' ? beat * 0.75 : Math.sin(t * 2.2) * 0.06;
+      for (const n of ['Neck', 'Neck1', 'Neck2']) bend(n, -down * 0.8, Math.sin(t * 0.9) * 0.12);
+    } else {
+      const graze = habit === 'graze' ? 0.34 + Math.sin(t * 0.35) * 0.2 : Math.sin(t * 0.7) * 0.05;
+      for (const n of ['Neck', 'Neck1', 'Neck2']) bend(n, -graze, Math.sin(t * 0.43) * 0.09);
+      bend('Xtra_Mouth', Math.max(0, Math.sin(t * 5)) * 0.1);
+    }
+    const s = habit === 'walk' ? t * (BIRDS.has(kind) ? 11 : 7) : 0;
+    const swing = habit === 'walk' ? 0.42 : 0;
+    for (const [a, c, phase] of [['L_Thigh', 'L_Calf', 0], ['R_Thigh', 'R_Calf', Math.PI], ['L_UpperArm', 'L_Forearm', Math.PI], ['R_UpperArm', 'R_Forearm', 0]] as const) {
+      if (BIRDS.has(kind) && a.includes('Arm')) continue;
+      bend(a, Math.sin(s + phase) * swing);
+      bend(c, -Math.max(0, Math.cos(s + phase)) * swing * 1.1);
     }
   });
+  return <group ref={grp} scale={scale}><primitive object={body.model} /></group>;
+}
 
+/** What each animal says, how far it carries, and the seconds between, at least and at most */
+const CALLS: Record<Beast, [WorldSoundKind, number, number, number]> = {
+  cow: ['cow', 55, 14, 40], cow2: ['cow', 55, 14, 40], dog: ['dog', 48, 8, 26], dog2: ['dog', 48, 8, 26], goat: ['goat', 34, 6, 18],
+  rooster: ['rooster', 60, 12, 34], hen: ['hen', 18, 2.5, 8], bird: ['sparrow', 24, 2, 7]
+};
+
+/** An animal standing about, or wandering around the spot where it lives */
+export function Animal({ kind, x, z, yaw = 0, habit = 'stand', roam = 0, scale = 1 }: { kind: Beast; x: number; z: number; yaw?: number; habit?: Habit; roam?: number; scale?: number }) {
+  const ref = useRef<THREE.Group>(null);
+  const s = useRef({ x, z, yaw, turn: 0, call: 2 + Math.random() * 8 }).current;
+  const seed = Math.abs(Math.sin(x * 12.9 + z * 78.2));
+  useFrame(({ camera }, raw) => {
+    s.call -= raw;
+    if (s.call < 0) {
+      const [sound, range, least, most] = CALLS[kind];
+      s.call = least + Math.random() * (most - least);
+      const h = heard(s.x, s.z, ride, camera.matrixWorld.elements, range);
+      playWorldSound(sound, h.gain, h.pan);
+    }
+    if (!roam || !ref.current) return;
+    const dt = Math.min(raw, 0.05);
+    const v = BIRDS.has(kind) ? 0.35 : 0.9;
+    s.turn += (Math.random() - 0.5) * dt * 3;
+    s.turn *= 0.99;
+    // Head for home once it has strayed
+    if (Math.hypot(s.x - x, s.z - z) > roam) { const want = Math.atan2(x - s.x, z - s.z); s.yaw += Math.atan2(Math.sin(want - s.yaw), Math.cos(want - s.yaw)) * dt * 1.5; } else s.yaw += s.turn * dt;
+    s.x += Math.sin(s.yaw) * v * dt;
+    s.z += Math.cos(s.yaw) * v * dt;
+    ref.current.position.set(s.x, 0, s.z);
+    ref.current.rotation.y = s.yaw;
+  });
   return (
-    <group position={[x, 0, z]} rotation={[0, yaw, 0]}>
-      {/* Rounded torso */}
-      <mesh position={[0, 0.96, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
-        <capsuleGeometry args={[0.38, 0.95, 8, 14]} />
-        <meshStandardMaterial color={coat} roughness={0.92} />
-      </mesh>
-      {/* Shoulder hump */}
-      <mesh position={[0, 1.32, 0.36]} scale={[0.7, 0.6, 0.85]} castShadow>
-        <sphereGeometry args={[0.28, 10, 10]} />
-        <meshStandardMaterial color={coat} roughness={0.92} />
-      </mesh>
-      {/* Head & horns */}
-      <group ref={headRef} position={[0, 1.18, 0.86]}>
-        <mesh position={[0, 0, 0.18]} rotation={[0.45, 0, 0]} castShadow>
-          <capsuleGeometry args={[0.17, 0.28, 6, 10]} />
-          <meshStandardMaterial color={coat} roughness={0.9} />
-        </mesh>
-        <mesh position={[0, -0.1, 0.38]}>
-          <sphereGeometry args={[0.12, 8, 8]} />
-          <meshStandardMaterial color="#8d7a6e" roughness={0.85} />
-        </mesh>
-        {[-0.14, 0.14].map((hx, i) => (
-          <mesh key={i} position={[hx, 0.18, 0.08]} rotation={[0.2, 0, i === 0 ? 0.5 : -0.5]}>
-            <coneGeometry args={[0.035, 0.2, 6]} />
-            <meshStandardMaterial color="#d4cfc4" roughness={0.6} />
-          </mesh>
-        ))}
-      </group>
-      {/* 4 Legs */}
-      {[[-0.24, 0.5], [0.24, 0.5], [-0.24, -0.52], [0.24, -0.52]].map(([lx, lz], i) => (
-        <mesh key={i} position={[lx, 0.36, lz]} castShadow>
-          <cylinderGeometry args={[0.075, 0.06, 0.72, 8]} />
-          <meshStandardMaterial color="#cfc5b4" roughness={0.9} />
-        </mesh>
-      ))}
+    <group ref={ref} position={[x, 0, z]} rotation={[0, yaw, 0]}>
+      <Suspense fallback={null}><BeastBody kind={kind} habit={roam ? 'walk' : habit} seed={seed} scale={scale} /></Suspense>
     </group>
   );
 }
 
-/** Friendly Kathmandu stray dog with wagging tail */
-export function StreetDog({ x, z, yaw = 0, coat = '#9c6b43' }: { x: number; z: number; yaw?: number; coat?: string }) {
-  const tailRef = useRef<THREE.Mesh>(null);
-  useFrame((state) => {
-    if (tailRef.current) {
-      tailRef.current.rotation.z = Math.sin(state.clock.elapsedTime * 7 + x) * 0.45;
-    }
-  });
+export function StreetCow({ x, z, yaw = 0, coat }: { x: number; z: number; yaw?: number; coat?: string }) {
+  return <Animal kind={coat === '#6f5642' ? 'cow' : 'cow2'} x={x} z={z} yaw={yaw} habit="graze" />;
+}
 
-  return (
-    <group position={[x, 0, z]} rotation={[0, yaw, 0]}>
-      <mesh position={[0, 0.38, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-        <capsuleGeometry args={[0.14, 0.42, 6, 10]} />
-        <meshStandardMaterial color={coat} roughness={0.92} />
-      </mesh>
-      <mesh position={[0, 0.54, 0.34]} castShadow>
-        <sphereGeometry args={[0.13, 10, 10]} />
-        <meshStandardMaterial color={coat} roughness={0.9} />
-      </mesh>
-      <mesh position={[0, 0.51, 0.47]} rotation={[Math.PI / 2, 0, 0]}>
-        <cylinderGeometry args={[0.045, 0.065, 0.14, 8]} />
-        <meshStandardMaterial color="#271c15" roughness={0.8} />
-      </mesh>
-      <mesh ref={tailRef} position={[0, 0.5, -0.34]} rotation={[-0.65, 0, 0]}>
-        <cylinderGeometry args={[0.025, 0.04, 0.28, 6]} />
-        <meshStandardMaterial color={coat} roughness={0.9} />
-      </mesh>
-      {[[-0.09, 0.18], [0.09, 0.18], [-0.09, -0.18], [0.09, -0.18]].map(([lx, lz], i) => (
-        <mesh key={i} position={[lx, 0.16, lz]} castShadow>
-          <cylinderGeometry args={[0.035, 0.03, 0.32, 6]} />
-          <meshStandardMaterial color={coat} roughness={0.92} />
-        </mesh>
-      ))}
-    </group>
-  );
+export function StreetDog({ x, z, yaw = 0, coat }: { x: number; z: number; yaw?: number; coat?: string }) {
+  return <Animal kind={coat === '#40352d' ? 'dog2' : 'dog'} x={x} z={z} yaw={yaw} roam={coat === '#40352d' ? 6 : 0} />;
 }
 
 /** Real animated Horse GLB with intelligent obstacle-avoiding wandering AI */

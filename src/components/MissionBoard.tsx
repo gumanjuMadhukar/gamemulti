@@ -1,3 +1,4 @@
+import { apiUrl } from '../net/server';
 import { useEffect, useState } from 'react';
 import { VICE_MISSIONS, ViceMission } from '../data/missions';
 import { LeaderboardRow, PlayerProfile } from '../types';
@@ -25,7 +26,7 @@ export function MissionBoard({
 
   useEffect(() => {
     if (tab !== 'leaderboard') return;
-    fetch('/api/leaderboards.php?mode=ranked')
+    fetch(apiUrl('/api/leaderboards.php?mode=ranked'))
       .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('json') ? r.json() : null))
       .then((d) => { if (Array.isArray(d?.rows)) setLeaders(d.rows); })
       .catch(() => {});

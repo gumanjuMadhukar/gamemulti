@@ -1,5 +1,13 @@
 import { getBattleMap, mapObstacleHits } from '../data/battleMaps';
+import type { HouseBlueprint } from '../scene/BuildingSystem';
+import { PlayerController } from '../scene/PlayerController';
 import type { DeathBoxData, FireMode, StanceMode } from '../types';
+
+/** Shared live Pochinki town & human stance/vault/stair bridge between ArenaShooter and PlayerBike. */
+export const pochinkiState = {
+  activeHouses: [] as HouseBlueprint[],
+  playerCtrl: new PlayerController()
+};
 
 export type TeamId = 'solo' | 'alpha' | 'bravo';
 
@@ -112,6 +120,15 @@ export const arenaState = {
   freeLookYaw: 0,
   fireMode: 'auto' as FireMode,
   shotCount: 0,
+  holstered: false,
+  inCover: false,
+  cloakUntil: -10,
+  cloakCooldownUntil: -10,
+  armorActiveUntil: -10,
+  armorCooldownUntil: -10,
+  dashCooldownUntil: -10,
+  smartVisionUntil: -10,
+  smartVisionCooldownUntil: -10,
   skinColor: '#262a2e',
   skinAccent: '#5a5346',
   deathBoxes: [] as DeathBoxData[],
@@ -242,6 +259,15 @@ export function resetArenaMatch() {
   arenaState.nearDeathBox = null;
   arenaState.lootOpen = false;
   arenaState.fireMode = 'auto';
+  arenaState.holstered = false;
+  arenaState.inCover = false;
+  arenaState.cloakUntil = -10;
+  arenaState.cloakCooldownUntil = -10;
+  arenaState.armorActiveUntil = -10;
+  arenaState.armorCooldownUntil = -10;
+  arenaState.dashCooldownUntil = -10;
+  arenaState.smartVisionUntil = -10;
+  arenaState.smartVisionCooldownUntil = -10;
   arenaState.radioCallout = null;
   arenaState.flashBlindSec = 0;
   arenaState.matchLeftSec = 600;

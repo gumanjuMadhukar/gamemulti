@@ -62,16 +62,16 @@ export const gameModeManager = {
     this.redNextIn = mode === 'ranked' ? 18 : 26;
     this.inBlueZone = false;
 
-    if (mode === 'arcade') {
+    if (mode === 'tdm' || mode === 'arcade') {
       this.phase = 'combat';
-      this.totalPlayers = teamSize === 'solo' ? 8 : teamSize === 'duo' ? 8 : 10;
+      this.totalPlayers = mode === 'tdm' ? 8 : (teamSize === 'solo' ? 8 : teamSize === 'duo' ? 8 : 10);
       this.aliveCount = this.totalPlayers;
-      this.zoneRadius = 40;
-      this.zoneTargetRadius = 40;
+      this.zoneRadius = 60;
+      this.zoneTargetRadius = 60;
     } else {
       const table = mode === 'ranked' ? RANKED_ZONES : CLASSIC_ZONES;
-      this.phase = 'staging';
-      this.phaseTimer = 4.0;
+      this.phase = 'combat'; // Spawn player firmly grounded in Pochinki town (plane flies overhead atmospherically!)
+      this.phaseTimer = 0;
       this.totalPlayers = mode === 'ranked' ? 24 : 20;
       this.aliveCount = this.totalPlayers;
       this.planeX = -110;
@@ -95,7 +95,7 @@ export const gameModeManager = {
 
   step(dt: number, playerX: number, playerZ: number): { dropTriggered?: boolean; redBlast?: { x: number; z: number; r: number }; zoneTickDps?: number } {
     this.elapsedSec += dt;
-    if (this.matchMode === 'arcade') return {};
+    if (this.matchMode === 'tdm' || this.matchMode === 'arcade') return {};
 
     const out: { dropTriggered?: boolean; redBlast?: { x: number; z: number; r: number }; zoneTickDps?: number } = {};
 

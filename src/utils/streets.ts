@@ -32,7 +32,7 @@ export function indexRoads(roads: RoadSeg[]) {
 
 /** What the tyres are on. Matches the look of the ground: paved square, tarmac streets, packed earth beyond. */
 export function surfaceAt(x: number, z: number): Surface {
-  for (const r of grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) if (distTo(r, x, z) < r.width / 2 + 0.2) return 'asphalt';
+  for (const r of grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`) ?? []) if (distTo(r, x, z) < r.width / 2 + 0.2) return r.earth ? 'earth' : 'asphalt';
   return Math.hypot(x, z) < 62 ? 'paving' : 'earth';
 }
 

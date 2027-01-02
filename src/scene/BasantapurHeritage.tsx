@@ -235,29 +235,6 @@ function PrayerFlagStrings() {
   );
 }
 
-function DharaharaTower({ x, z }: { x: number; z: number }) {
-  return (
-    <group position={[x, 0, z]}>
-      <mesh position={[0, 1.5, 0]} castShadow receiveShadow>
-        <cylinderGeometry args={[4.8, 5.4, 3, 18]} />
-        <meshStandardMaterial color="#e5e0d8" roughness={0.85} />
-      </mesh>
-      <mesh position={[0, 21, 0]} castShadow>
-        <cylinderGeometry args={[2.1, 3.8, 36, 20]} />
-        <meshStandardMaterial color="#f5f1ea" roughness={0.76} />
-      </mesh>
-      <mesh position={[0, 32, 0]}>
-        <cylinderGeometry args={[3.4, 3.4, 0.9, 20]} />
-        <meshStandardMaterial color="#e5e0d8" roughness={0.75} />
-      </mesh>
-      <mesh position={[0, 41.2, 0]}>
-        <coneGeometry args={[0.9, 5.2, 12]} />
-        <meshStandardMaterial color="#c99a3e" metalness={0.95} roughness={0.3} />
-      </mesh>
-    </group>
-  );
-}
-
 function GreatBell({ x, z }: { x: number; z: number }) {
   const bellRef = useRef<THREE.Group>(null);
   useFrame((state) => {
@@ -416,7 +393,6 @@ export function BasantapurHeritage({
       <GaddiBaithak x={28} z={-18} />
       {/* Pratap Malla Stone Pillar */}
       <StonePillar x={-12} z={4} />
-      <DharaharaTower x={145} z={85} />
       </StaticBatch>
       <GreatBell x={19} z={6} />
       {/* Animated Flock of Durbar Square Pigeons */}

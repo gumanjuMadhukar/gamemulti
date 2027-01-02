@@ -5,11 +5,16 @@ import * as THREE from 'three';
 import { CityId, NEPAL_CITIES } from '../data/cities';
 import { FUEL_PRICE } from '../data/kathmandu';
 import { BuildingFootprint, HomeState, RoadSeg } from '../types';
+import { AreaMode } from '../utils/areaMode';
 import { StreetLife } from './StreetLife';
 import { InteractiveHome } from './InteractiveHome';
+import { JatraFestival } from './JatraFestival';
+import { FalchaGatherings, FalchaSite } from './FalchaGatherings';
 import { CourtyardSocial } from './CourtyardSocial';
 import { BasantapurHeritage } from './BasantapurHeritage';
+import { NyatapolaTemple } from './NyatapolaTemple';
 import { StreetClutter } from './StreetClutter';
+import { DrivenCars } from './DrivenCars';
 import { PhysicsProps } from './PhysicsProps';
 import { CityServices } from './CityServices';
 import { NewRoadGate } from './NewRoadGate';
@@ -92,7 +97,7 @@ function StreetLamps({ roads, buildings, night }: { roads: RoadSeg[]; buildings:
   );
 }
 
-function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, onLoaded, onFailed }: OSMWorldProps) {
+function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, areaMode = 'busy', onNearFalcha, onLoaded, onFailed }: OSMWorldProps) {
   const city = NEPAL_CITIES[cityId];
   const [roads, setRoads] = useState<RoadSeg[]>([]);
   const [buildings, setBuildings] = useState<BuildingFootprint[]>([]);
@@ -202,17 +207,25 @@ function OSMWorldInner({ cityId, homeState, shakingHands, quality, night, wet, o
       <CityBuildings buildings={buildings} brick={brickDiff} night={night} />
 
       {cityId === 'kathmandu' && <InteractiveHome homeState={homeState} brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} />}
-      <Suspense fallback={null}>
-        <CourtyardSocial shakingHands={shakingHands} />
-      </Suspense>
+      {cityId === 'kathmandu' && (
+        <Suspense fallback={null}>
+          <CourtyardSocial shakingHands={shakingHands} />
+        </Suspense>
+      )}
       <StreetClutter roads={roads} trees={trees} />
+      <DrivenCars />
       {pump && <PetrolPump {...pump} price={FUEL_PRICE} night={night} />}
       <PhysicsProps />
-      <CityServices />
+      {cityId === 'kathmandu' && <CityServices />}
       {cityId === 'kathmandu' && <NewRoadGate />}
-      <BasantapurHeritage brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} wood={wood} />
+      {cityId === 'kathmandu' && <BasantapurHeritage brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} wood={wood} />}
+      {cityId === 'bhaktapur' && <NyatapolaTemple brickDiff={brickDiff} brickNorm={brickNorm} tile={tile} wood={wood} />}
+      <JatraFestival active={areaMode === 'jatra'} night={night} valleyMap={false} />
       <Suspense fallback={null}>
-        <StreetLife roads={roads} buildings={buildings} people={quality.pedestrians} vehicles={quality.vehicles} night={night} />
+        <FalchaGatherings valleyMap={false} onNearChange={onNearFalcha} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <StreetLife roads={roads} buildings={buildings} people={quality.pedestrians} vehicles={quality.vehicles} night={night} areaMode={areaMode} />
       </Suspense>
     </group>
   );
@@ -226,6 +239,8 @@ interface OSMWorldProps {
   /** 0 by day, up to 1 at night: how strongly windows and lamps glow */
   night: number;
   wet: boolean;
+  areaMode?: AreaMode;
+  onNearFalcha?: (site: FalchaSite | null) => void;
   onLoaded: (roads: RoadSeg[], buildings: BuildingFootprint[]) => void;
   onFailed: () => void;
 }

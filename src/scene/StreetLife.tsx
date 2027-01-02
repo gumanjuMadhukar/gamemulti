@@ -3,15 +3,114 @@ import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { soundEngine } from '../audio/soundEngine';
+import type { EngineKind } from '../audio/engineWaves';
+import { HornKind, honk } from '../audio/streetSounds';
+import { voiceChatEngine } from '../audio/voiceChatEngine';
 import { RealHorseGLB, StreetCow, StreetDog } from '../models/Animals';
-import { LocalPerson, NepaliRider } from '../models/Characters';
+import { LocalPerson, voiceOfVariant, NepaliRider } from '../models/Characters';
 import { BulletMotorcycle, Hatchback, NepaliTempo } from '../models/Vehicles';
 import { BuildingFootprint, RoadSeg } from '../types';
+import { AREA_MODES, AreaMode } from '../utils/areaMode';
 import { hitsBuilding, hitsMonument } from '../utils/collision';
 import { Agent, agents, blinkOn, playerAgent, ride } from '../utils/rideState';
 import { buildGraph, StreetEdge } from '../utils/streets';
+import { traffic } from '../utils/driveState';
+import { sampleMonumentFloor } from '../world/monuments';
+import { aaaTelemetry } from './AAASystems';
+import { JATRA_HUBS } from './JatraFestival';
+
+function nearestJatraHub(x: number, z: number) {
+  let best: (typeof JATRA_HUBS)[number] = JATRA_HUBS[0];
+  let bestD = Infinity;
+  for (const h of JATRA_HUBS) {
+    const d = Math.hypot(x - h.x, z - h.z);
+    if (d < bestD) { bestD = d; best = h; }
+  }
+  return best;
+}
 
 const seconds = () => performance.now() / 1000;
+
+/** Live street incident shared across pedestrians (crowd rushes in) & PanicCrows (flock swoops overhead). */
+const incidentState = {
+  x: 0,
+  z: 0,
+  at: -999,
+  victimName: '',
+  lastCrowdVoiceAt: -999
+};
+
+const ROLE_ROTATION = ['businessman', 'photographer', 'taxi_driver', 'civic_hero', 'vendor', 'elder', 'youth'] as const;
+type PedRole = (typeof ROLE_ROTATION)[number];
+
+/** Flapping flock of 14 black crows swooping & circling overhead whenever a pedestrian is knocked down. */
+function PanicCrows() {
+  const count = 14;
+  const refs = useRef<(THREE.Group | null)[]>([]);
+  const wingsL = useRef<(THREE.Mesh | null)[]>([]);
+  const wingsR = useRef<(THREE.Mesh | null)[]>([]);
+  const flock = useMemo(() => Array.from({ length: count }, (_, i) => ({
+    angle: (i / count) * Math.PI * 2,
+    radius: 2.2 + (i % 4) * 1.4,
+    speed: 1.5 + (i % 5) * 0.25,
+    height: 3.4 + (i % 3) * 1.3,
+    phase: i * 1.1
+  })), []);
+
+  const wasActive = useRef(false);
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const age = seconds() - incidentState.at;
+    const active = age >= 0 && age < 14;
+    if (!active) {
+      if (wasActive.current) {
+        wasActive.current = false;
+        for (let i = 0; i < count; i++) if (refs.current[i]) refs.current[i]!.visible = false;
+      }
+      return;
+    }
+    wasActive.current = true;
+    for (let i = 0; i < count; i++) {
+      const g = refs.current[i];
+      if (!g) continue;
+      g.visible = true;
+      const f = flock[i];
+      const climb = age > 9 ? (age - 9) * 3.5 : 0;
+      const drop = age < 2 ? (1 - age / 2) * 10 : 0;
+      const a = f.angle + t * f.speed;
+      const r = f.radius + Math.sin(t * 1.8 + f.phase) * 0.8 + climb * 0.8;
+      const x = incidentState.x + Math.cos(a) * r;
+      const z = incidentState.z + Math.sin(a) * r;
+      const y = f.height + drop + climb + Math.sin(t * 2.6 + f.phase) * 0.45;
+      g.position.set(x, y, z);
+      g.rotation.y = -a;
+      const flap = Math.sin(t * 15 + f.phase) * 0.72;
+      if (wingsL.current[i]) wingsL.current[i]!.rotation.z = flap;
+      if (wingsR.current[i]) wingsR.current[i]!.rotation.z = -flap;
+    }
+  });
+
+  return (
+    <group name="panic-crows">
+      {flock.map((_, i) => (
+        <group key={i} ref={(el) => { refs.current[i] = el; }} visible={false}>
+          <mesh>
+            <coneGeometry args={[0.075, 0.34, 6]} />
+            <meshStandardMaterial color="#101216" roughness={0.65} />
+          </mesh>
+          <mesh ref={(el) => { wingsL.current[i] = el; }} position={[-0.14, 0, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <boxGeometry args={[0.3, 0.14, 0.018]} />
+            <meshStandardMaterial color="#14161a" roughness={0.72} />
+          </mesh>
+          <mesh ref={(el) => { wingsR.current[i] = el; }} position={[0.14, 0, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <boxGeometry args={[0.3, 0.14, 0.018]} />
+            <meshStandardMaterial color="#14161a" roughness={0.72} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
 
 /** Which way a walker should jump to clear anything bearing down on them, or 0 */
 function dodge(x: number, z: number) {
@@ -31,54 +130,162 @@ function dodge(x: number, z: number) {
   return null;
 }
 
-function Pedestrian({ x, z, yaw, speed, variant, buildings }: {
-  x: number; z: number; yaw: number; speed: number; variant: number; buildings: BuildingFootprint[];
+/** A kerbside spot near the rider, out of the way of buildings, for someone who was left behind */
+function strollFrom(roads: RoadSeg[], buildings: BuildingFootprint[], jatra = false) {
+  if (jatra) {
+    const hub = nearestJatraHub(ride.x, ride.z);
+    for (let t = 0; t < 10; t++) {
+      const a = Math.random() * Math.PI * 2;
+      const rad = 3.6 + Math.random() * 14.5;
+      const x = hub.x + Math.cos(a) * rad;
+      const z = hub.z + Math.sin(a) * rad;
+      if (!hitsBuilding(x, z, buildings, 0.65) && !hitsMonument(x, z) && !sampleMonumentFloor(x, z, 0, true).blocked) {
+        return { x, z, yaw: a + Math.PI * 0.5 };
+      }
+    }
+  }
+  for (let t = 0; t < 12 && roads.length; t++) {
+    const r = roads[Math.floor(Math.random() * roads.length)];
+    const d = Math.hypot(r.x - ride.x, r.z - ride.z);
+    const ahead = -(r.x - ride.x) * Math.sin(ride.yaw) - (r.z - ride.z) * Math.cos(ride.yaw);
+    if (d > 78 || d < 22 || (d < 45 && ahead > 0)) continue;
+    const side = Math.random() < 0.5 ? 1 : -1;
+    const x = r.x + Math.cos(r.rotY) * side * (r.width / 2 + 0.5);
+    const z = r.z - Math.sin(r.rotY) * side * (r.width / 2 + 0.5);
+    if (!hitsBuilding(x, z, buildings, 0.6) && !hitsMonument(x, z) && !sampleMonumentFloor(x, z, 0, true).blocked) return { x, z, yaw: r.rotY + (Math.random() < 0.5 ? 0 : Math.PI) };
+  }
+  return null;
+}
+
+function Pedestrian({ x, z, yaw, speed, variant, buildings, roads, jatra }: {
+  x: number; z: number; yaw: number; speed: number; variant: number; buildings: BuildingFootprint[]; roads: RoadSeg[]; jatra?: boolean;
 }) {
   const grp = useRef<THREE.Group>(null);
   const body = useRef<THREE.Group>(null);
-  const s = useRef({ x, z, yaw, down: 0, vx: 0, vz: 0, tip: 0 }).current;
+  const role: PedRole = ROLE_ROTATION[variant % ROLE_ROTATION.length];
+  const char = useMemo(() => {
+    const pool = voiceChatEngine.characters.filter((c) => c.group === role);
+    return pool[variant % pool.length] || voiceChatEngine.characters[variant % voiceChatEngine.characters.length];
+  }, [role, variant]);
+  const s = useRef({
+    x, z, yaw,
+    down: 0, shove: 0,
+    vx: 0, vz: 0,
+    tip: 0, roll: 0, sway: 0,
+    pauseTimer: 0, nextThinkAt: 4 + (variant % 5) * 2.2,
+    spokeIncidentAt: -999
+  }).current;
   const agent = useMemo<Agent>(() => ({
-    kind: 'person', x, z, fx: 0, fz: 1, v: speed, halfLen: 0.3, halfWidth: 0.3,
+    kind: 'person', x, z, fx: 0, fz: 1, v: speed, halfLen: 0.34, halfWidth: 0.34, voice: voiceOfVariant(variant),
     onHit: (nx, nz, impact) => {
-      if (impact < 1.5) return;
-      s.down = 4.5;
-      s.vx = nx * impact * 0.7;
-      s.vz = nz * impact * 0.7;
+      if (impact < 0.4) return;
       s.yaw = Math.atan2(-nx, -nz);
+      if (impact >= 2.2) {
+        // Real car/bike impact: knock person airborne/sliding onto the ground + scream + sound + crowd + crows!
+        s.down = 6.5;
+        s.vx = nx * Math.max(3.6, impact * 0.95);
+        s.vz = nz * Math.max(3.6, impact * 0.95);
+        s.roll = (Math.random() > 0.5 ? 1 : -1) * 0.35;
+        soundEngine.bodyHit(Math.min(1.2, impact / 6));
+        soundEngine.crowCaw(3);
+        incidentState.x = s.x;
+        incidentState.z = s.z;
+        incidentState.at = seconds();
+        incidentState.victimName = char.name;
+        voiceChatEngine.speakCategory('hit_scream', {
+          speaker: char.name,
+          dist: Math.min(9.5, Math.hypot(s.x - ride.x, s.z - ride.z)),
+          maxRange: 10,
+          priority: 'high'
+        });
+      } else {
+        // Walking push/bump in crowd: stagger backward/sideways with body recoil (no ghosting!)
+        s.shove = 0.78;
+        s.vx = nx * Math.max(1.5, impact * 0.92);
+        s.vz = nz * Math.max(1.5, impact * 0.92);
+      }
     }
-  }), []);
+  }), [char.name]);
   useEffect(() => { agents.add(agent); return () => { agents.delete(agent); }; }, [agent]);
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
+    const now = seconds();
+    if (Math.hypot(s.x - ride.x, s.z - ride.z) > (jatra ? 70 : 88)) {
+      const next = strollFrom(roads, buildings, jatra);
+      if (next) Object.assign(s, next, { down: 0, shove: 0, vx: 0, vz: 0, roll: 0 });
+    }
     const blocked = (px: number, pz: number) =>
-      Math.hypot(px, pz) > 95 ||
       (px > 5 && px < 19 && pz > -12 && pz < 1) ||
       hitsMonument(px, pz) ||
+      sampleMonumentFloor(px, pz, 0, true).blocked ||
       hitsBuilding(px, pz, buildings, 0.6);
     let v = 0;
+    const incidentAge = now - incidentState.at;
+    const incDist = incidentAge < 11 ? Math.hypot(incidentState.x - s.x, incidentState.z - s.z) : 999;
+
     if (s.down > 0) {
       s.down -= dt;
-      const drag = Math.exp(-3.2 * dt);
+      const drag = Math.exp(-3.1 * dt);
       s.vx *= drag;
       s.vz *= drag;
       if (!blocked(s.x + s.vx * dt, s.z + s.vz * dt)) { s.x += s.vx * dt; s.z += s.vz * dt; }
+    } else if (s.shove > 0) {
+      s.shove -= dt;
+      const drag = Math.exp(-4.8 * dt);
+      s.vx *= drag;
+      s.vz *= drag;
+      if (!blocked(s.x + s.vx * dt, s.z + s.vz * dt)) { s.x += s.vx * dt; s.z += s.vz * dt; }
+    } else if (incDist < 22 && incidentAge > 0.3) {
+      // Crowd rushes over & forms a shocked circle around the fallen person!
+      const dx = incidentState.x - s.x;
+      const dz = incidentState.z - s.z;
+      const wantYaw = Math.atan2(dx, dz);
+      s.yaw += Math.atan2(Math.sin(wantYaw - s.yaw), Math.cos(wantYaw - s.yaw)) * Math.min(1, 8 * dt);
+      if (incDist > 2.8) {
+        v = role === 'civic_hero' ? 3.8 : 3.1;
+        const nx = s.x + (dx / incDist) * v * dt;
+        const nz = s.z + (dz / incDist) * v * dt;
+        if (!blocked(nx, nz)) { s.x = nx; s.z = nz; }
+      } else if (now - incidentState.lastCrowdVoiceAt > 3.2 && s.spokeIncidentAt < incidentState.at) {
+        s.spokeIncidentAt = incidentState.at;
+        incidentState.lastCrowdVoiceAt = now;
+        voiceChatEngine.speakCategory('crowd_gather', {
+          speaker: char.name,
+          dist: Math.hypot(s.x - ride.x, s.z - ride.z),
+          maxRange: 10,
+          priority: 'high'
+        });
+      }
     } else {
+      // Role-based autonomous thinking (photographers pause to frame shots, businessmen stride briskly)
+      if (now >= s.nextThinkAt) {
+        s.nextThinkAt = now + 7 + Math.random() * 8;
+        if (role === 'photographer' || role === 'elder') s.pauseTimer = 2.4 + Math.random() * 2.2;
+      }
       const jump = dodge(s.x, s.z);
       if (jump && !blocked(s.x + jump.x * 0.5, s.z + jump.z * 0.5)) {
-        v = 3.4;
+        v = 3.5;
+        s.pauseTimer = 0;
         s.x += jump.x * v * dt;
         s.z += jump.z * v * dt;
         const want = Math.atan2(jump.x, jump.z);
         s.yaw += Math.atan2(Math.sin(want - s.yaw), Math.cos(want - s.yaw)) * Math.min(1, 9 * dt);
-      } else if (blocked(s.x + Math.sin(s.yaw) * 1.6, s.z + Math.cos(s.yaw) * 1.6)) s.yaw += 2.2 * dt;
-      else {
-        v = speed;
-        s.x += Math.sin(s.yaw) * speed * dt;
-        s.z += Math.cos(s.yaw) * speed * dt;
+      } else if (s.pauseTimer > 0) {
+        s.pauseTimer -= dt;
+        v = 0;
+      } else if (blocked(s.x + Math.sin(s.yaw) * 1.6, s.z + Math.cos(s.yaw) * 1.6)) {
+        s.yaw += 2.2 * dt;
+      } else {
+        const roleMult = role === 'businessman' ? 1.24 : role === 'elder' ? 0.78 : role === 'photographer' ? 0.92 : 1.0;
+        v = (jatra && variant % 2 === 0 ? speed * 0.45 : speed) * roleMult;
+        if (jatra && variant % 3 === 0) s.yaw += Math.sin(now * 0.4 + variant) * 0.35 * dt;
+        s.x += Math.sin(s.yaw) * v * dt;
+        s.z += Math.cos(s.yaw) * v * dt;
       }
     }
-    s.tip = THREE.MathUtils.damp(s.tip, s.down > 1.2 ? 1 : 0, s.down > 1.2 ? 9 : 2.6, dt);
+    s.tip = THREE.MathUtils.damp(s.tip, s.down > 1.2 ? 1 : 0, s.down > 1.2 ? 10 : 2.8, dt);
+    s.sway = THREE.MathUtils.damp(s.sway, s.shove > 0.15 ? 0.36 : 0, 14, dt);
     agent.x = s.x;
     agent.z = s.z;
     agent.fx = Math.sin(s.yaw);
@@ -86,13 +293,19 @@ function Pedestrian({ x, z, yaw, speed, variant, buildings }: {
     agent.v = v;
     grp.current?.position.set(s.x, s.tip * 0.13, s.z);
     if (grp.current) grp.current.rotation.y = s.yaw;
-    if (body.current) body.current.rotation.x = -s.tip * 1.5;
+    if (body.current) {
+      body.current.rotation.x = -s.tip * 1.52 - s.sway;
+      body.current.rotation.z = s.tip * s.roll;
+    }
   });
 
-  return <group ref={grp} position={[x, 0, z]}><group ref={body}><LocalPerson walking variant={variant} phase={variant * 0.31} /></group></group>;
+  return <group ref={grp} position={[x, 0, z]}><group ref={body}><LocalPerson walking={s.down <= 0 && s.pauseTimer <= 0} variant={variant} phase={variant * 0.31} /></group></group>;
 }
 
 type Kind = 'taxi' | 'moto' | 'tempo' | 'car';
+/** No two motorcycles in a street sound alike, and nor do two cars */
+const engineOf = (k: Kind, i: number): EngineKind => (k === 'moto' ? (['moto', 'scooter', 'sport', 'bullet'] as const)[(i >> 2) % 4] : k === 'car' ? (['car', 'diesel', 'sedan'] as const)[(i >> 2) % 3] : k);
+const HORN: Record<EngineKind, HornKind> = { bullet: 'bullet', moto: 'moto', scooter: 'scooter', sport: 'sport', car: 'hatchback', sedan: 'sedan', diesel: 'jeep', taxi: 'taxi', tempo: 'tempo' };
 const KINDS: Kind[] = ['taxi', 'moto', 'tempo', 'car'];
 const SPEC: Record<Kind, { v: number; halfLen: number; halfWidth: number; tow: number; lampX: number; lampY: number; back: number; front: number; horn: number }> = {
   taxi: { v: 8, halfLen: 1.72, halfWidth: 0.78, tow: 3, lampX: 0.6, lampY: 0.74, back: -1.715, front: 1.62, horn: 1.05 },
@@ -101,6 +314,7 @@ const SPEC: Record<Kind, { v: number; halfLen: number; halfWidth: number; tow: n
   moto: { v: 9.5, halfLen: 1.05, halfWidth: 0.38, tow: 1.9, lampX: 0.03, lampY: 0.71, back: -1.02, front: 0.62, horn: 1.18 }
 };
 const CAR_TINTS = ['#6d1f1c', '#23405f', '#b9bcbd', '#e4e2dc', '#2f4a40', '#33383e'];
+const TAXI_PAINT = '#e8e6df';
 const JACKETS = ['#2f3f56', '#5a2320', '#3a4a38', '#4a4038'];
 
 interface Car {
@@ -119,6 +333,8 @@ interface Car {
   honk: number;
   lean: number;
   signal: -1 | 0 | 1;
+  /** Stopped because somebody is at the door */
+  held?: boolean;
   agent: Agent;
 }
 
@@ -178,6 +394,10 @@ const Rider = memo(function Rider({ color, speed }: { color: string; speed: Reac
 /** Vehicles that follow the real street map: they keep left, queue, give way and use their lights */
 function Traffic({ roads, count, night }: { roads: RoadSeg[]; count: number; night: number }) {
   const edges = useMemo(() => buildGraph(roads), [roads]);
+  // Streets change as the rider crosses the valley. Vehicles finish the street they are on, then join the new ones.
+  const streets = useRef(edges);
+  if (edges.length >= 4) streets.current = edges;
+  const open = streets.current.length >= 4;
   const groups = useRef<(THREE.Group | null)[]>([]);
   const wheels = useRef<Record<number, (THREE.Group | null)[]>>({});
   const lamps = useRef<THREE.InstancedMesh>(null);
@@ -185,22 +405,39 @@ function Traffic({ roads, count, night }: { roads: RoadSeg[]; count: number; nig
   const riding = useRef(1);
 
   const cars = useMemo(() => {
-    if (edges.length < 4) return [];
+    if (!open) return [];
+    const edges = streets.current;
     return Array.from({ length: count }, (_, i): Car => ({
       kind: KINDS[i % 4], edge: edges[0], next: edges[0], s: 0, gx: 0, gz: 0, x: 1e4, z: 1e4,
       braking: false, wait: 0, pushy: 0, honk: 0, lean: 0, signal: 0,
       agent: { kind: 'vehicle', x: 1e4 + i * 20, z: 1e4, fx: 0, fz: 1, v: 0, halfLen: SPEC[KINDS[i % 4]].halfLen, halfWidth: SPEC[KINDS[i % 4]].halfWidth }
     }));
-  }, [edges, count]);
+  }, [open, count]);
 
   useEffect(() => {
     for (const c of cars) {
-      place(c, edges, 18);
+      place(c, streets.current, 18);
       agents.add(c.agent);
       c.agent.onHit = () => { c.agent.v = 0; c.wait = 0; c.pushy = 0; };
     }
-    return () => cars.forEach((c) => agents.delete(c.agent));
-  }, [cars, edges]);
+    aaaTelemetry.trafficCount = cars.length;
+    const lookOf = (c: Car, i: number) => ({ kind: c.kind === 'moto' ? 'car' as const : c.kind, color: c.kind === 'taxi' ? TAXI_PAINT : CAR_TINTS[i % CAR_TINTS.length] });
+    traffic.nearest = (x, z, reach) => {
+      let best = -1, d = reach;
+      cars.forEach((c, i) => { if (c.kind === 'moto') return; const q = Math.hypot(c.agent.x - x, c.agent.z - z); if (q < d) { d = q; best = i; } });
+      if (best < 0) return null;
+      const a = cars[best].agent;
+      return { slot: best, look: lookOf(cars[best], best), x: a.x, z: a.z, fx: a.fx, fz: a.fz };
+    };
+    traffic.hold = (i, on) => { if (cars[i]) cars[i].held = on; };
+    // The one that was taken drives on with the player; its slot becomes another vehicle further away
+    traffic.take = (i) => { if (cars[i]) { cars[i].held = false; place(cars[i], streets.current, 60); } };
+    return () => {
+      traffic.nearest = () => null;
+      cars.forEach((c) => agents.delete(c.agent));
+      aaaTelemetry.trafficCount = 0;
+    };
+  }, [cars]);
 
   const beamTexture = useMemo(() => {
     const cv = document.createElement('canvas');
@@ -219,6 +456,9 @@ function Traffic({ roads, count, night }: { roads: RoadSeg[]; count: number; nig
   useFrame(({ camera }, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
     const now = seconds();
+    const edges = streets.current;
+    const loud: Parameters<typeof soundEngine.traffic>[0] = {};
+    const ear = camera.matrixWorld.elements;
     cars.forEach((c, i) => {
       const spec = SPEC[c.kind];
       const a = c.agent;
@@ -248,16 +488,20 @@ function Traffic({ roads, count, night }: { roads: RoadSeg[]; count: number; nig
         const safe = gap <= 0 ? 0 : Math.sqrt(2 * 3.2 * gap + closing * closing);
         if (safe < want) { want = safe; blocker = o; }
       }
+      if (c.held) { want = 0; blocker = null; }
       c.braking = want < a.v - 0.4 || a.v < 0.2;
-      a.v = want > a.v ? Math.min(want, a.v + 2.1 * dt) : Math.max(want, a.v - 7.5 * dt);
+      a.v = want > a.v ? Math.min(want, a.v + 2.1 * dt) : Math.max(want, a.v - (c.held ? 30 : 7.5) * dt);
 
       c.pushy = Math.max(0, c.pushy - dt);
       c.wait = blocker && a.v < 0.4 ? c.wait + dt : 0;
       const toPlayer = Math.hypot(a.x - ride.x, a.z - ride.z);
+      const engine = engineOf(c.kind, i);
+      if (toPlayer < (loud[engine]?.dist ?? 45)) loud[engine] = { dist: toPlayer, speed: a.v, pan: ((a.x - ride.x) * ear[0] + (a.z - ride.z) * ear[2]) / (toPlayer + 2), closing: (-a.v * (a.fx * (a.x - ride.x) + a.fz * (a.z - ride.z))) / (toPlayer + 1) };
       if (c.wait > 1.8 && now > c.honk && blocker !== null && toPlayer < 45) {
         c.honk = now + 3.5 + Math.random() * 5;
         const e = camera.matrixWorld.elements;
-        soundEngine.horn(Math.max(0.05, 1 - toPlayer / 45) * 0.8, ((a.x - ride.x) * e[0] + (a.z - ride.z) * e[2]) / (toPlayer + 2), spec.horn);
+        honk(HORN[engine], Math.max(0.05, 1 - toPlayer / 45) * 0.8, ((a.x - ride.x) * e[0] + (a.z - ride.z) * e[2]) / (toPlayer + 2));
+        if (toPlayer < 14 && Math.random() < 0.3) voiceChatEngine.overhear('ride', c.kind === 'moto' ? 'man' : 'man', 1 - toPlayer / 16, 0, i);
       }
       // Two vehicles waiting for each other: one squeezes through, or leaves if nobody is watching
       if (c.wait > 5 + (i % 3) && blocker?.kind === 'vehicle') {
@@ -351,7 +595,7 @@ function Traffic({ roads, count, night }: { roads: RoadSeg[]; count: number; nig
               />
               <Suspense fallback={null}><Rider color={JACKETS[(i >> 2) % JACKETS.length]} speed={riding} /></Suspense>
             </group>
-          ) : <Hatchback color={c.kind === 'taxi' ? '#17181a' : CAR_TINTS[i % CAR_TINTS.length]} taxi={c.kind === 'taxi'} />}
+          ) : <Hatchback color={c.kind === 'taxi' ? TAXI_PAINT : CAR_TINTS[i % CAR_TINTS.length]} taxi={c.kind === 'taxi'} />}
         </group>
       ))}
       <instancedMesh
@@ -392,22 +636,72 @@ function useStandingAgents() {
   }, []);
 }
 
-export function StreetLife({ roads, buildings = [], people, vehicles, night }: {
-  roads: RoadSeg[]; buildings?: BuildingFootprint[]; people: number; vehicles: number; night: number;
+/** Periodic natural ambient role chatter strictly heard within 10 metres of nearby pedestrians. */
+function AmbientNepaliChatter({ areaMode }: { areaMode: AreaMode }) {
+  const nextAt = useRef(8);
+  const idx = useRef(0);
+  useFrame(({ clock }) => {
+    if (areaMode === 'silent') return;
+    const t = clock.elapsedTime;
+    if (t < nextAt.current) return;
+    // Only trigger when a real pedestrian is actually within 10 metres of the player
+    let nearestD = Infinity;
+    for (const a of agents) {
+      if (a.kind !== 'person') continue;
+      const d = Math.hypot(a.x - ride.x, a.z - ride.z);
+      if (d < nearestD) nearestD = d;
+    }
+    if (nearestD > 10) {
+      nextAt.current = t + 2.0;
+      return;
+    }
+    nextAt.current = t + (areaMode === 'jatra' ? 9 : areaMode === 'traffic' ? 12 : 14) + Math.random() * 4;
+    const busyCats = ['businessman', 'photographer', 'taxi_driver', 'civic_hero', 'market', 'traffic'] as const;
+    const category = areaMode === 'jatra'
+      ? 'jatra'
+      : areaMode === 'traffic'
+        ? (idx.current++ % 2 === 0 ? 'taxi_driver' : 'traffic')
+        : busyCats[idx.current++ % busyCats.length];
+    voiceChatEngine.speakCategory(category, { dist: nearestD, maxRange: 10, newari: areaMode === 'jatra' || Math.random() < 0.55 });
+  });
+  return null;
+}
+
+export function StreetLife({ roads, buildings = [], people, vehicles, night, areaMode = 'busy' }: {
+  roads: RoadSeg[]; buildings?: BuildingFootprint[]; people: number; vehicles: number; night: number; areaMode?: AreaMode;
 }) {
   useStandingAgents();
-  const peds = useMemo(() => Array.from({ length: people }, (_, i) => ({
-    x: Math.cos(i * 1.15 + 0.6) * (13 + (i % 4) * 9),
-    z: Math.sin(i * 1.15 + 0.6) * (13 + (i % 4) * 9),
-    yaw: (i * 0.9) % (Math.PI * 2),
-    speed: 1.25 + (i % 3) * 0.08,
-    variant: i
-  })), [people]);
+  const cfg = AREA_MODES[areaMode];
+  const activePeople = areaMode === 'silent' ? cfg.people : areaMode === 'jatra' ? Math.max(cfg.people, people) : areaMode === 'traffic' ? cfg.people : Math.max(people, cfg.people);
+  const activeVehicles = areaMode === 'silent' ? 0 : areaMode === 'traffic' ? Math.max(cfg.vehicles, vehicles) : areaMode === 'jatra' ? cfg.vehicles : Math.max(vehicles, cfg.vehicles);
+  const hub = nearestJatraHub(ride.x, ride.z);
+  const peds = useMemo(() => Array.from({ length: activePeople }, (_, i) => {
+    if (cfg.jatraProps) {
+      const a = i * 0.68;
+      const rad = 3.8 + (i % 6) * 2.1;
+      return {
+        x: hub.x + Math.cos(a) * rad,
+        z: hub.z + Math.sin(a) * rad,
+        yaw: (a + Math.PI * 0.5) % (Math.PI * 2),
+        speed: 0.9 + (i % 3) * 0.18,
+        variant: i
+      };
+    }
+    return {
+      x: Math.cos(i * 1.15 + 0.6) * (13 + (i % 4) * 9),
+      z: Math.sin(i * 1.15 + 0.6) * (13 + (i % 4) * 9),
+      yaw: (i * 0.9) % (Math.PI * 2),
+      speed: 1.25 + (i % 3) * 0.08,
+      variant: i
+    };
+  }), [activePeople, cfg.jatraProps, hub.x, hub.z]);
 
   return (
     <group>
-      {peds.map((p, i) => <Pedestrian key={i} {...p} buildings={buildings} />)}
-      <Traffic roads={roads} count={vehicles} night={night} />
+      <AmbientNepaliChatter areaMode={areaMode} />
+      <PanicCrows />
+      {peds.map((p, i) => <Pedestrian key={`${areaMode}-${i}`} {...p} buildings={buildings} roads={roads} jatra={cfg.jatraProps} />)}
+      {activeVehicles > 0 && <Traffic roads={roads} count={activeVehicles} night={night} />}
       {/* Pairs chatting around the square */}
       {PAIRS.map(([x, z, yaw, v], i) => (
         <group key={i} position={[x, 0, z]} rotation={[0, yaw, 0]}><LocalPerson variant={v} phase={i * 0.7} /></group>

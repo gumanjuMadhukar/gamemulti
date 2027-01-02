@@ -1,3 +1,4 @@
+import { shareUrl } from '../net/server';
 import { useState } from 'react';
 import { Icon } from './Icon';
 import { RoomInfo } from '../net/multiplayer';
@@ -25,10 +26,10 @@ export function RoomPanel({
 }) {
   const [copied, setCopied] = useState(false);
   const isHost = myId === room.hostId;
-  const shareUrl = `${window.location.origin}/?room=${room.code}`;
+  const link = shareUrl(room.code);
 
   const copyLink = () => {
-    navigator.clipboard?.writeText(shareUrl).then(() => {
+    navigator.clipboard?.writeText(link).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }).catch(() => {});
@@ -47,7 +48,7 @@ export function RoomPanel({
       </div>
 
       <div className="rd-share">
-        <input readOnly aria-label="Invite link" value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
+        <input readOnly aria-label="Invite link" value={link} onFocus={(e) => e.currentTarget.select()} />
         <button onClick={copyLink}><Icon name="copy" size={15} />{copied ? 'Copied' : 'Copy link'}</button>
       </div>
 

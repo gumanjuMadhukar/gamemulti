@@ -5,7 +5,7 @@ import { leafTexture, rng } from '../utils/textures';
 
 export interface Plant { x: number; z: number; scale: number; bush?: boolean }
 
-function crown(cards: number, rad: number, squash: number, cy: number, size: number, seed: number) {
+export function crown(cards: number, rad: number, squash: number, cy: number, size: number, seed: number) {
   const r = rng(seed);
   const geos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < cards; i++) {
@@ -35,7 +35,7 @@ function crown(cards: number, rad: number, squash: number, cy: number, size: num
   return mergeGeometries(geos)!;
 }
 
-function trunk() {
+export function trunk() {
   const parts = [new THREE.CylinderGeometry(0.13, 0.27, 2.6, 8).translate(0, 1.3, 0)];
   for (let i = 0; i < 5; i++) {
     parts.push(new THREE.CylinderGeometry(0.035, 0.1, 1.9, 5).translate(0, 0.95, 0).rotateZ(0.55 + (i % 2) * 0.25).rotateY(i * 1.256).translate(0, 2.2, 0));

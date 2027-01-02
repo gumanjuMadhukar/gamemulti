@@ -109,20 +109,20 @@ export function StreetBanner({ x, z, rotY = 0, map }: { x: number; z: number; ro
 
 /** Cast-iron heritage lamp with a glazed lantern */
 export function HeritageLamp({ x, z }: { x: number; z: number }) {
-  const Iron = () => <meshStandardMaterial color="#17191a" metalness={0.8} roughness={0.4} />;
+  const iron = <meshStandardMaterial color="#17191a" metalness={0.8} roughness={0.4} />;
   return (
     <group position={[x, 0, z]}>
-      <mesh position={[0, 0.12, 0]} castShadow><cylinderGeometry args={[0.2, 0.24, 0.24, 12]} /><Iron /></mesh>
-      <mesh position={[0, 0.5, 0]} castShadow><cylinderGeometry args={[0.09, 0.15, 0.6, 12]} /><Iron /></mesh>
-      <mesh position={[0, 2.2, 0]} castShadow><cylinderGeometry args={[0.04, 0.065, 3.1, 12]} /><Iron /></mesh>
-      {[0.85, 2.6, 3.6].map((y) => <mesh key={y} position={[0, y, 0]}><cylinderGeometry args={[0.085, 0.085, 0.06, 14]} /><Iron /></mesh>)}
+      <mesh position={[0, 0.12, 0]} castShadow><cylinderGeometry args={[0.2, 0.24, 0.24, 12]} />{iron}</mesh>
+      <mesh position={[0, 0.5, 0]} castShadow><cylinderGeometry args={[0.09, 0.15, 0.6, 12]} />{iron}</mesh>
+      <mesh position={[0, 2.2, 0]} castShadow><cylinderGeometry args={[0.04, 0.065, 3.1, 12]} />{iron}</mesh>
+      {[0.85, 2.6, 3.6].map((y) => <mesh key={y} position={[0, y, 0]}><cylinderGeometry args={[0.085, 0.085, 0.06, 14]} />{iron}</mesh>)}
       <mesh position={[0, 3.98, 0]}><cylinderGeometry args={[0.17, 0.1, 0.44, 6]} /><meshStandardMaterial color="#e9dcc0" emissive="#ffb45e" emissiveIntensity={0.8} roughness={0.3} /></mesh>
       {Array.from({ length: 6 }, (_, i) => {
         const a = (i / 6) * Math.PI * 2;
-        return <mesh key={i} position={[Math.sin(a) * 0.14, 3.98, Math.cos(a) * 0.14]} rotation={[Math.cos(a) * 0.16, 0, -Math.sin(a) * 0.16]}><cylinderGeometry args={[0.01, 0.01, 0.46, 4]} /><Iron /></mesh>;
+        return <mesh key={i} position={[Math.sin(a) * 0.14, 3.98, Math.cos(a) * 0.14]} rotation={[Math.cos(a) * 0.16, 0, -Math.sin(a) * 0.16]}><cylinderGeometry args={[0.01, 0.01, 0.46, 4]} />{iron}</mesh>;
       })}
-      <mesh position={[0, 4.28, 0]} castShadow><coneGeometry args={[0.23, 0.2, 6]} /><Iron /></mesh>
-      <mesh position={[0, 4.44, 0]}><sphereGeometry args={[0.035, 8, 8]} /><Iron /></mesh>
+      <mesh position={[0, 4.28, 0]} castShadow><coneGeometry args={[0.23, 0.2, 6]} />{iron}</mesh>
+      <mesh position={[0, 4.44, 0]}><sphereGeometry args={[0.035, 8, 8]} />{iron}</mesh>
     </group>
   );
 }

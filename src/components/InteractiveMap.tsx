@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CITY_LIST, CityId, NEPAL_CITIES } from '../data/cities';
-import { LANDMARKS } from '../data/kathmandu';
-import { BUS_STOP_SPOT, HOSPITAL_SPOT, KIRANA_SPOT } from '../scene/CityServices';
+import { LANDMARKS, setMapPin } from '../data/kathmandu';
+import { BUS_STOP_SPOT, HOSPITAL_SPOT } from '../scene/CityServices';
+import { SHOPS } from '../data/shops';
 import { JUDDHA_SALIK_SPOT, NEW_ROAD_GATE_SPOT } from '../scene/NewRoadGate';
 import { RoadSeg } from '../types';
 import { computeGpsRoute, routeDistance } from '../utils/gpsRouter';
 import { ride } from '../utils/rideState';
+import { facePoint, onTravel, teleportTo, travel } from '../utils/travel';
 import { viceState } from '../utils/viceState';
+import { loadRoutes, streetPaths, valley, VALLEY_BOUNDS, VALLEY_CITIES } from '../world/valleyStore';
 
 interface GpsFix {
   lat: number;
@@ -15,14 +18,11 @@ interface GpsFix {
   heading: number | null;
 }
 
-const KNOWN_SPOTS = [
-  { label: 'Bhaktapur Sallaghari', lat: 27.6715, lon: 85.4110, city: 'bhaktapur' as CityId },
-  { label: 'Bhaktapur Durbar Square', lat: 27.6722, lon: 85.4283, city: 'bhaktapur' as CityId },
-  { label: 'Basantapur, Kathmandu', lat: 27.7042, lon: 85.3068, city: 'kathmandu' as CityId }
-];
+/** The three valley cities share one map, measured from Basantapur */
+const origin = (city: CityId) => NEPAL_CITIES[VALLEY_CITIES.has(city) ? 'kathmandu' : city];
 
 function latLonToLocal(lat: number, lon: number, city: CityId) {
-  const c = NEPAL_CITIES[city];
+  const c = origin(city);
   const mLon = 111320 * Math.cos((c.lat * Math.PI) / 180);
   return {
     x: (lon - c.lon) * mLon,
@@ -31,7 +31,7 @@ function latLonToLocal(lat: number, lon: number, city: CityId) {
 }
 
 function localToLatLon(x: number, z: number, city: CityId) {
-  const c = NEPAL_CITIES[city];
+  const c = origin(city);
   const mLon = 111320 * Math.cos((c.lat * Math.PI) / 180);
   return {
     lat: c.lat - z / 111132,
@@ -70,8 +70,8 @@ export function InteractiveMap({
   playerZ,
   playerYaw,
   targetId,
+  free,
   onSelectTarget,
-  onSelectCity,
   onClose
 }: {
   roads: RoadSeg[];
@@ -80,12 +80,32 @@ export function InteractiveMap({
   playerZ: number;
   playerYaw: number;
   targetId: string;
+  /** Free Ride, where the player may jump to any marked place */
+  free: boolean;
   onSelectTarget: (id: string) => void;
-  onSelectCity: (city: CityId) => void;
   onClose: () => void;
 }) {
   const cvsRef = useRef<HTMLCanvasElement>(null);
   const [zoom, setZoom] = useState(1.2);
+  // Where the middle of the map is, relative to the rider
+  const [pan, setPan] = useState({ x: 0, z: 0 });
+  const drag = useRef<{ x: number; y: number; px: number; pz: number; moved: boolean } | null>(null);
+  const inValley = VALLEY_CITIES.has(cityId);
+  const [streets, setStreets] = useState<Path2D[] | null>(null);
+  const [query, setQuery] = useState('');
+  const close = useRef(onClose);
+  close.current = onClose;
+  // Leaving closes the map, also when it was the T key
+  useEffect(() => onTravel(() => { if (travel.to) close.current(); }), []);
+  useEffect(() => {
+    if (!inValley) return;
+    let alive = true;
+    loadRoutes().then(() => { if (alive) setStreets(streetPaths()); });
+    return () => { alive = false; };
+  }, [inValley]);
+  const midX = playerX + pan.x;
+  const midZ = playerZ + pan.z;
+  const zoomBy = (k: number) => setZoom((z) => Math.max(inValley ? 0.016 : 0.45, Math.min(3.5, z * k)));
   const [tileMode, setTileMode] = useState(true);
   const [gpsOn, setGpsOn] = useState(false);
   const [followGps, setFollowGps] = useState(false);
@@ -134,7 +154,8 @@ export function InteractiveMap({
         if (followGps) {
           const local = latLonToLocal(fix.lat, fix.lon, cityId);
           // Clamp inside the rendered OSM city radius so the rider never lands on empty outer ground
-          if (Math.hypot(local.x, local.z) < 200) {
+          const b = VALLEY_BOUNDS;
+          if (inValley ? local.x > b.minX && local.x < b.maxX && local.z > b.minZ && local.z < b.maxZ : Math.hypot(local.x, local.z) < 200) {
             window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: local.x, z: local.z } }));
           }
         }
@@ -169,8 +190,8 @@ export function InteractiveMap({
 
     // Real OpenStreetMap background tiles (z=17 fits the city nicely at zoom ~1.2)
     if (tileMode) {
-      const zTile = zoom >= 1.8 ? 18 : zoom >= 0.85 ? 17 : 16;
-      const centerLL = localToLatLon(playerX, playerZ, cityId);
+      const zTile = Math.max(11, Math.min(18, Math.round(17 + Math.log2(zoom))));
+      const centerLL = localToLatLon(midX, midZ, cityId);
       const cTile = latLonToTile(centerLL.lat, centerLL.lon, zTile);
       const mPerPx = (156543.03392 * Math.cos((centerLL.lat * Math.PI) / 180)) / Math.pow(2, zTile);
       const tileScale = mPerPx * zoom;
@@ -214,13 +235,47 @@ export function InteractiveMap({
     c.save();
     c.translate(W / 2, H / 2);
     c.scale(zoom, zoom);
-    c.translate(-playerX, -playerZ);
+    c.translate(-midX, -midZ);
 
     // Local OSM road vectors (subtle highlight over real tiles)
     c.lineCap = 'round';
-    c.lineWidth = (tileMode ? 2.5 : 5.5) / Math.max(0.6, zoom * 0.7);
-    c.strokeStyle = tileMode ? 'rgba(255, 224, 150, 0.35)' : '#536068';
-    c.stroke(roadPath);
+    if (streets && !tileMode) {
+      // Side streets appear as the map gets closer
+      const shown = zoom < 0.05 ? 2 : zoom < 0.12 ? 3 : zoom < 0.3 ? 4 : 6;
+      for (let k = shown - 1; k >= 0; k--) {
+        c.lineWidth = [3.4, 3, 2.4, 1.9, 1.3, 1][k] / zoom * Math.max(1, Math.min(2.6, zoom * 2));
+        c.strokeStyle = ['#e0a04a', '#cfa868', '#a9a08e', '#838b90', '#5d676d', '#4b5459'][k];
+        c.stroke(streets[k]);
+      }
+    } else {
+      c.lineWidth = (tileMode ? 2.5 : 5.5) / Math.max(0.6, zoom * 0.7);
+      c.strokeStyle = tileMode ? 'rgba(255, 224, 150, 0.35)' : '#536068';
+      c.stroke(roadPath);
+    }
+
+    // Names of towns and neighbourhoods, as many as fit
+    if (inValley && !tileMode) {
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const taken: [number, number, number, number][] = [];
+      const wanted = zoom < 0.05 ? ['city', 'town'] : zoom < 0.16 ? ['city', 'town', 'suburb'] : ['city', 'town', 'suburb', 'quarter', 'village', 'neighbourhood'];
+      for (const pl of valley.places) {
+        if (!wanted.includes(pl.kind)) continue;
+        const sx = (pl.x - midX) * zoom, sy = (pl.z - midZ) * zoom;
+        if (Math.abs(sx) > W / 2 || Math.abs(sy) > H / 2) continue;
+        const big = pl.kind === 'city' ? 16 : pl.kind === 'town' ? 13 : 11;
+        const half = pl.name.length * big * 0.3;
+        if (taken.some(([a, b, h, t]) => Math.abs(a - sx) < h + half && Math.abs(b - sy) < (t + big) * 0.7)) continue;
+        taken.push([sx, sy, half, big]);
+        c.font = `600 ${big / zoom}px "Barlow", sans-serif`;
+        c.lineWidth = 3 / zoom;
+        c.strokeStyle = '#121619';
+        c.strokeText(pl.name, pl.x, pl.z);
+        c.fillStyle = pl.kind === 'city' ? '#ffffff' : '#c8d0d4';
+        c.fillText(pl.name, pl.x, pl.z);
+      }
+      for (const [fx, fz] of valley.fuel) if (zoom > 0.1) { c.fillStyle = '#eab308'; c.fillRect(fx - 3 / zoom, fz - 3 / zoom, 6 / zoom, 6 / zoom); }
+    }
 
     // Active navigation route line — real road-following GPS path!
     const hasMission = viceState.active && !!viceState.activeMissionId;
@@ -308,7 +363,7 @@ export function InteractiveMap({
     };
     if (ride.pump) drawBadge(ride.pump.x, ride.pump.z, 'P', '#eab308', '#111');
     drawBadge(HOSPITAL_SPOT.x, HOSPITAL_SPOT.z, 'H', '#dc2626', '#fff');
-    drawBadge(KIRANA_SPOT.x, KIRANA_SPOT.z, 'S', '#16a34a', '#fff');
+    for (const s of SHOPS) drawBadge(s.x, s.z, 'S', '#16a34a', '#fff');
     drawBadge(BUS_STOP_SPOT.x, BUS_STOP_SPOT.z, 'B', '#0ea5e9', '#fff');
     if (cityId === 'kathmandu') {
       drawBadge(JUDDHA_SALIK_SPOT.x, JUDDHA_SALIK_SPOT.z, 'J', '#a16207', '#fff');
@@ -317,24 +372,29 @@ export function InteractiveMap({
 
     // Landmarks with simple screen-space decluttering so labels stay crisp
     const placed: { x: number; y: number }[] = [];
-    for (const lm of LANDMARKS) {
+    const px = 1 / Math.max(zoom, 0.016);
+    for (const lm of [...LANDMARKS].sort((a, b) => Number(b.id === targetId) - Number(a.id === targetId))) {
       const active = lm.id === targetId;
+      if (Math.abs(lm.x - midX) * zoom > W / 2 || Math.abs(lm.z - midZ) * zoom > H / 2) continue;
+      if (!active && placed.some((q) => Math.abs(q.x - lm.x) < 14 * px && Math.abs(q.y - lm.z) < 14 * px)) continue;
       c.beginPath();
-      c.arc(lm.x, lm.z, active ? 7 : 5, 0, Math.PI * 2);
+      c.arc(lm.x, lm.z, (active ? 7 : 4.5) * px, 0, Math.PI * 2);
       c.fillStyle = active ? '#ff7a3c' : '#f8fafc';
       c.strokeStyle = '#0f172a';
-      c.lineWidth = 2;
+      c.lineWidth = 2 * px;
       c.fill();
       c.stroke();
-      const tooClose = !active && placed.some((p) => Math.abs(p.x - lm.x) < 42 / zoom && Math.abs(p.y - lm.z) < 18 / zoom);
-      if (tooClose) continue;
+      const crowded = !active && placed.some((q) => Math.abs(q.x - lm.x) < 120 * px && Math.abs(q.y - lm.z) < 15 * px);
       placed.push({ x: lm.x, y: lm.z });
-      c.font = `${active ? '700' : '600'} 11px sans-serif`;
-      c.fillStyle = '#0b0f14';
+      if (crowded || (!active && zoom < 0.06)) continue; // far out, the town names are enough
+      c.font = `${active ? '700' : '600'} ${11 * px}px sans-serif`;
       c.textAlign = 'left';
-      c.fillText(lm.name, lm.x + 11, lm.z + 5);
+      c.textBaseline = 'middle';
+      c.lineWidth = 3 * px;
+      c.strokeStyle = '#0b0f14';
+      c.strokeText(lm.name, lm.x + 10 * px, lm.z);
       c.fillStyle = active ? '#ffd0a1' : '#ffffff';
-      c.fillText(lm.name, lm.x + 10, lm.z + 4);
+      c.fillText(lm.name, lm.x + 10 * px, lm.z);
     }
 
     // Live GPS blue pulse dot
@@ -356,6 +416,7 @@ export function InteractiveMap({
     c.save();
     c.translate(playerX, playerZ);
     c.rotate(-playerYaw);
+    if (zoom < 0.8) c.scale(0.8 / zoom, 0.8 / zoom);
     c.beginPath();
     c.moveTo(0, 0);
     c.arc(0, 0, 26 / Math.max(0.6, zoom * 0.8), -Math.PI / 2 - 0.45, -Math.PI / 2 + 0.45);
@@ -376,7 +437,7 @@ export function InteractiveMap({
     c.restore();
 
     c.restore();
-  }, [roadPath, roads, zoom, tileMode, tileTick, cityId, playerX, playerZ, playerYaw, targetId, gpsLocal]);
+  }, [roadPath, roads, zoom, midX, midZ, streets, inValley, tileMode, tileTick, cityId, playerX, playerZ, playerYaw, targetId, gpsLocal]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const cvs = cvsRef.current;
@@ -384,16 +445,38 @@ export function InteractiveMap({
     const rect = cvs.getBoundingClientRect();
     const cx = ((e.clientX - rect.left) / rect.width) * cvs.width;
     const cy = ((e.clientY - rect.top) / rect.height) * cvs.height;
-    const wx = (cx - cvs.width / 2) / zoom + playerX;
-    const wz = (cy - cvs.height / 2) / zoom + playerZ;
+    const wx = (cx - cvs.width / 2) / zoom + midX;
+    const wz = (cy - cvs.height / 2) / zoom + midZ;
 
     let best = null as (typeof LANDMARKS)[number] | null;
-    let minD = 28;
+    let minD = 16 / Math.min(zoom, 0.6);
     for (const lm of LANDMARKS) {
+      if (lm.id === 'pin') continue; // a click beside the old pin moves it
       const d = Math.hypot(lm.x - wx, lm.z - wz);
       if (d < minD) { minD = d; best = lm; }
     }
-    if (best) onSelectTarget(best.id);
+    if (best) choose(best.id, best.x, best.z);
+    else pick('Pinned place', wx, wz);
+  };
+
+  const pick = (name: string, x: number, z: number) => {
+    setMapPin(name, x, z);
+    choose('pin', x, z);
+  };
+  const choose = (id: string, x: number, z: number) => {
+    onSelectTarget(id);
+    facePoint(x, z);
+  };
+  const found = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const all = [...LANDMARKS.filter((l) => l.id !== 'pin').map((l) => ({ name: l.name, ne: l.ne, x: l.x, z: l.z, id: l.id })), ...valley.places.map((p) => ({ name: p.name, ne: p.ne, x: p.x, z: p.z, id: '' }))];
+    // A landmark and the town around it can share a name: keep the landmark
+    return all.filter((p, i) => all.findIndex((o) => o.name === p.name && Math.hypot(o.x - p.x, o.z - p.z) < 1500) === i).filter((p) => p.name.toLowerCase().includes(q) || p.ne.includes(query.trim())).sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q))).slice(0, 7);
+  }, [query]);
+  const go = () => {
+    const to = LANDMARKS.find((l) => l.id === targetId);
+    if (to && !hasMission) teleportTo(to.x, to.z, to.name, roads, inValley);
   };
 
   const hasMission = viceState.active && !!viceState.activeMissionId;
@@ -404,22 +487,26 @@ export function InteractiveMap({
   const dist = Math.round(Math.hypot(destX - playerX, destZ - playerZ));
   const dir = cardinalOf(destX - playerX, destZ - playerZ);
 
+  const far = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${m} m`);
+
   return (
     <div className="imap-backdrop" onClick={onClose}>
       <div className="imap-card" onClick={(e) => e.stopPropagation()}>
         <div className="imap-head">
           <div>
-            <h3>{NEPAL_CITIES[cityId].name} Live GPS Map</h3>
+            <h3>{inValley ? 'Kathmandu Valley' : NEPAL_CITIES[cityId].name}</h3>
             <small>
-              To <b>{hasMission ? viceState.objectiveLabel : target.name}</b> · {dist} m ({dir}) · {gpsLen} m via streets
+              To <b>{hasMission ? viceState.objectiveLabel : target.name}</b> · {far(dist)} {dir} · {far(gpsLen)} by road
             </small>
           </div>
           <div className="imap-actions">
             <button type="button" onClick={() => setTileMode((v) => !v)}>
               {tileMode ? 'OSM Map' : 'Vector'}
             </button>
-            <button type="button" onClick={() => setZoom((z) => Math.max(0.45, z - 0.25))}>−</button>
-            <button type="button" onClick={() => setZoom((z) => Math.min(3.5, z + 0.25))}>+</button>
+            <button type="button" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.5)}>−</button>
+            <button type="button" aria-label="Zoom in" onClick={() => zoomBy(1.5)}>+</button>
+            {inValley && <button type="button" onClick={() => { setTileMode(false); setZoom(0.0245); setPan({ x: 2500 - playerX, z: 1300 - playerZ }); }}>Whole valley</button>}
+            {(pan.x !== 0 || pan.z !== 0) && <button type="button" onClick={() => { setPan({ x: 0, z: 0 }); setZoom(1.2); }}>Back to me</button>}
             <button
               type="button"
               className={gpsOn ? 'gps-btn on' : 'gps-btn'}
@@ -436,9 +523,30 @@ export function InteractiveMap({
           className="imap-canvas"
           width={680}
           height={410}
-          onClick={handleCanvasClick}
+          onClick={(e) => { if (!drag.current?.moved) handleCanvasClick(e); drag.current = null; }}
+          onDoubleClick={() => { if (free) go(); }}
+          onPointerDown={(e) => { drag.current = { x: e.clientX, y: e.clientY, px: pan.x, pz: pan.z, moved: false }; }}
+          onPointerMove={(e) => {
+            const d = drag.current;
+            if (!d || !e.buttons) return;
+            const k = e.currentTarget.width / e.currentTarget.getBoundingClientRect().width / zoom;
+            if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5) return;
+            d.moved = true;
+            setPan({ x: d.px - (e.clientX - d.x) * k, z: d.pz - (e.clientY - d.y) * k });
+          }}
+          onWheel={(e) => zoomBy(e.deltaY < 0 ? 1.25 : 0.8)}
         />
 
+        {inValley && (
+          <div className="imap-search">
+            <input type="search" aria-label="Search the valley" placeholder="Search a temple, neighbourhood or town" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+            {found.length > 0 && (
+              <ul>{found.map((p, i) => (
+                <li key={`${p.name}${i}`}><button type="button" onClick={() => { if (p.id) choose(p.id, p.x, p.z); else pick(p.name, p.x, p.z); setPan({ x: p.x - playerX, z: p.z - playerZ }); setZoom((z) => Math.max(z, 0.5)); setQuery(''); }}><b>{p.name}</b> <span lang="ne">{p.ne}</span><small>{far(Math.round(Math.hypot(p.x - playerX, p.z - playerZ)))}</small></button></li>
+              ))}</ul>
+            )}
+          </div>
+        )}
         <div className="imap-foot">
           <div className="imap-chips">
             <button
@@ -448,23 +556,9 @@ export function InteractiveMap({
             >
               Follow GPS: {followGps ? 'ON' : 'OFF'}
             </button>
-            {KNOWN_SPOTS.map((s) => (
-              <button
-                key={s.label}
-                type="button"
-                className="chip"
-                onClick={() => {
-                  onSelectCity(s.city);
-                  setGps({ lat: s.lat, lon: s.lon, acc: 5, heading: null });
-                  setGpsStatus(`Location set: ${s.label} — spawned in city center`);
-                  // Always spawn right inside the rendered 3D city center so the rider sees real buildings & streets!
-                  window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: 0, z: 8 } }));
-                }}
-              >
-                📍 {s.label}
-              </button>
-            ))}
+            {(free || (inValley && !hasMission && dist > 60)) && <button type="button" className={free ? 'chip teleport' : 'chip on'} onClick={go}>{free ? <>Teleport to {target.name} <kbd>T</kbd></> : `Travel to ${target.name}`}</button>}
           </div>
+          {free && <small>Click the map to mark a place and face it. Double-click to go there at once.</small>}
           {gpsStatus && <small className="gps-status">{gpsStatus}</small>}
         </div>
       </div>

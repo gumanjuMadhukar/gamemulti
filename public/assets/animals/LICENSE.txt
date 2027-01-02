@@ -1,0 +1,1 @@
+See ../people/LICENSE.txt (Microsoft Rocketbox, MIT licence).

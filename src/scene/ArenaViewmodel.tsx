@@ -77,11 +77,9 @@ function makeWeaponTextures() {
 /** Real additive muzzle flash sprite loaded from `/assets/arena/muzzle_flash.jpg` */
 function MuzzleFlashSprite({
   flashRef,
-  lightRef,
   position
 }: {
   flashRef: React.RefObject<THREE.Group>;
-  lightRef: React.RefObject<THREE.PointLight>;
   position: [number, number, number];
 }) {
   const tex = useTexture('/assets/arena/muzzle_flash.jpg');
@@ -90,7 +88,6 @@ function MuzzleFlashSprite({
   }, [tex]);
   return (
     <group ref={flashRef} visible={false} position={position}>
-      <pointLight ref={lightRef} color="#ff9e3d" intensity={8} distance={5} decay={2} />
       <mesh>
         <planeGeometry args={[0.38, 0.38]} />
         <meshBasicMaterial map={tex} blending={THREE.AdditiveBlending} transparent depthWrite={false} side={THREE.DoubleSide} />
@@ -119,14 +116,17 @@ export function ArenaViewmodel() {
   const rootRef = useRef<THREE.Group>(null);
   const gunRef = useRef<THREE.Group>(null);
   const flashRef = useRef<THREE.Group>(null);
-  const flashLightRef = useRef<THREE.PointLight>(null);
   const casingRefs = useRef<(THREE.Mesh | null)[]>([]);
   const casingsRef = useRef<{ pos: THREE.Vector3; vel: THREE.Vector3; rot: THREE.Vector3; born: number }[]>([]);
   const bobPhase = useRef(0);
   const recoil = useRef(0);
   const reloadDip = useRef(0);
+  const holsterDip = useRef(0);
+  const lastYaw = useRef(0);
+  const swayX = useRef(0);
   const lastShotSeen = useRef(-10);
   const tmpOffset = useRef(new THREE.Vector3());
+  const tmpEuler = useRef(new THREE.Euler(0, 0, 0, 'YXZ'));
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
@@ -171,6 +171,13 @@ export function ArenaViewmodel() {
     }
     recoil.current = THREE.MathUtils.damp(recoil.current, 0, 16, dt);
     reloadDip.current = THREE.MathUtils.damp(reloadDip.current, arenaState.reloading ? 1 : 0, 10, dt);
+    holsterDip.current = THREE.MathUtils.damp(holsterDip.current, arenaState.holstered ? 1 : 0, 12, dt);
+
+    // Subtle mouse turn inertia/sway (reuses tmpEuler — zero per-frame GC allocations!)
+    tmpEuler.current.setFromQuaternion(camera.quaternion, 'YXZ');
+    const dyaw = Math.atan2(Math.sin(tmpEuler.current.y - lastYaw.current), Math.cos(tmpEuler.current.y - lastYaw.current));
+    lastYaw.current = tmpEuler.current.y;
+    swayX.current = THREE.MathUtils.damp(swayX.current, THREE.MathUtils.clamp(-dyaw * 0.45, -0.045, 0.045), 11, dt);
 
     const speed = Math.min(6, Math.abs(playerMotion.speed));
     bobPhase.current += dt * (speed > 0.35 ? 6.8 + speed * 0.85 : 1.7);
@@ -179,22 +186,22 @@ export function ArenaViewmodel() {
     const bobY = Math.abs(Math.cos(bobPhase.current)) * bobAmp * 0.85;
 
     // Cleanly positioned forward so near-plane (0.05) never slices the stock, grip, or multicam sleeve!
-    const tx = arenaState.ads ? 0.0 : 0.185 + bobX;
-    const ty = (arenaState.ads ? -0.072 : -0.155 - bobY) - reloadDip.current * 0.18;
-    const tz = (arenaState.ads ? -0.34 : -0.46) + recoil.current * 0.35;
+    const tx = (arenaState.ads && !arenaState.holstered ? 0.0 : 0.185 + bobX) + swayX.current;
+    const ty = (arenaState.ads && !arenaState.holstered ? -0.072 : -0.155 - bobY) - reloadDip.current * 0.18 - holsterDip.current * 0.34;
+    const tz = (arenaState.ads && !arenaState.holstered ? -0.34 : -0.46) + recoil.current * 0.35;
 
     tmpOffset.current.set(tx, ty, tz).applyQuaternion(camera.quaternion);
     root.position.copy(camera.position).add(tmpOffset.current);
     root.quaternion.copy(camera.quaternion);
 
     gun.rotation.set(
-      recoil.current * 0.95 - reloadDip.current * 0.5,
+      recoil.current * 0.95 - reloadDip.current * 0.5 - holsterDip.current * 0.8,
       arenaState.ads ? 0 : 0.045,
-      (arenaState.ads ? 0 : -0.02) + reloadDip.current * 0.28 - arenaState.lean * 0.12
+      (arenaState.ads ? 0 : -0.02) + reloadDip.current * 0.28 - arenaState.lean * 0.12 - (arenaState.inCover ? 0.14 : 0)
     );
 
     const w = ARENA_WEAPONS[arenaState.weaponIdx];
-    gun.visible = !(w.id === 'sniper' && arenaState.ads);
+    gun.visible = !(w.id === 'sniper' && arenaState.ads) && holsterDip.current < 0.94;
 
     if (flashRef.current) {
       const elapsed = now - arenaState.shotFlashAt;
@@ -204,7 +211,6 @@ export function ArenaViewmodel() {
         flashRef.current.rotation.z = Math.random() * Math.PI * 2;
         const sc = (w.id === 'shotgun' ? 1.35 : w.id === 'sniper' ? 1.6 : 0.95) * (1 - elapsed * 6);
         flashRef.current.scale.setScalar(Math.max(0.32, sc));
-        if (flashLightRef.current) flashLightRef.current.intensity = 9 * (1 - elapsed / 0.068);
       }
     }
   });
@@ -214,10 +220,6 @@ export function ArenaViewmodel() {
 
   return (
     <group ref={rootRef} renderOrder={998} scale={0.92}>
-      {/* Clean warm key + cool rim fill light so matte-black gunmetal & multicam fabric read crisply */}
-      <pointLight position={[0.45, 0.45, 0.35]} color="#f5f0e8" intensity={2.1} distance={2.8} decay={2} />
-      <pointLight position={[-0.38, 0.22, -0.1]} color="#b4cde4" intensity={1.1} distance={2.2} decay={2} />
-
       <group ref={gunRef}>
         {w.id === 'knife' ? (
           <group rotation={[-0.18, -0.28, 0.14]}>
@@ -337,38 +339,41 @@ export function ArenaViewmodel() {
               </group>
             )}
 
-            {/* TRUE OPEN HOLOGRAPHIC SIGHT (EOTech style — see RIGHT THROUGH the glass!) */}
+            {/* TRUE OPEN HOLOGRAPHIC SIGHT (sleek low-profile EOTech style — crisp glass window!) */}
             {w.id === 'rifle' && (
-              <group position={[0, 0.048, 0.03]}>
-                {/* Base mount */}
+              <group position={[0, 0.045, 0.03]}>
                 <mesh position={[0, -0.008, 0]}>
-                  <boxGeometry args={[0.036, 0.012, 0.062]} />
-                  <meshStandardMaterial color="#1f2326" metalness={0.72} roughness={0.32} />
+                  <boxGeometry args={[0.032, 0.009, 0.056]} />
+                  <meshStandardMaterial color="#1a1d21" metalness={0.82} roughness={0.28} />
                 </mesh>
-                {/* Left & Right protective hood uprights */}
-                <mesh position={[-0.019, 0.018, 0]}>
-                  <boxGeometry args={[0.004, 0.042, 0.056]} />
-                  <meshStandardMaterial color="#25292d" metalness={0.72} roughness={0.3} />
+                <mesh position={[-0.0155, 0.015, 0]}>
+                  <boxGeometry args={[0.0026, 0.036, 0.046]} />
+                  <meshStandardMaterial color="#202429" metalness={0.82} roughness={0.28} />
                 </mesh>
-                <mesh position={[0.019, 0.018, 0]}>
-                  <boxGeometry args={[0.004, 0.042, 0.056]} />
-                  <meshStandardMaterial color="#25292d" metalness={0.72} roughness={0.3} />
+                <mesh position={[0.0155, 0.015, 0]}>
+                  <boxGeometry args={[0.0026, 0.036, 0.046]} />
+                  <meshStandardMaterial color="#202429" metalness={0.82} roughness={0.28} />
                 </mesh>
-                {/* Top hood arch */}
-                <mesh position={[0, 0.038, 0]}>
-                  <boxGeometry args={[0.042, 0.005, 0.056]} />
-                  <meshStandardMaterial color="#25292d" metalness={0.72} roughness={0.3} />
+                <mesh position={[0, 0.032, 0]}>
+                  <boxGeometry args={[0.034, 0.0032, 0.046]} />
+                  <meshStandardMaterial color="#23272c" metalness={0.82} roughness={0.28} />
                 </mesh>
-                {/* Faintly tinted transparent glass window + crisp glowing red reticle */}
-                <mesh position={[0, 0.018, -0.02]}>
-                  <planeGeometry args={[0.034, 0.034]} />
-                  <meshBasicMaterial color="#9cd3ff" transparent opacity={0.12} depthWrite={false} side={THREE.DoubleSide} />
+                <mesh position={[0, 0.015, -0.018]}>
+                  <planeGeometry args={[0.029, 0.029]} />
+                  <meshBasicMaterial color="#9cd3ff" transparent opacity={0.14} depthWrite={false} side={THREE.DoubleSide} />
                 </mesh>
-                <mesh position={[0, 0.018, -0.019]}>
-                  <planeGeometry args={[0.016, 0.016]} />
+                <mesh position={[0, 0.015, -0.017]}>
+                  <planeGeometry args={[0.015, 0.015]} />
                   <meshBasicMaterial map={tex.reticle} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
                 </mesh>
               </group>
+            )}
+            {/* Angled tactical rail foregrip */}
+            {w.id === 'rifle' && (
+              <mesh position={[0, -0.028, -0.175]} rotation={[-0.36, 0, 0]}>
+                <boxGeometry args={[0.022, 0.048, 0.026]} />
+                <meshStandardMaterial color="#2b2d30" roughness={0.86} />
+              </mesh>
             )}
 
             {/* AWM Sniper Scope */}
@@ -413,7 +418,7 @@ export function ArenaViewmodel() {
             <Suspense fallback={null}>
               <MuzzleFlashSprite
                 flashRef={flashRef}
-                lightRef={flashLightRef}
+               
                 position={[0, 0.008, w.id === 'pistol' ? -0.23 : w.id === 'sniper' ? -0.67 : -0.5]}
               />
             </Suspense>

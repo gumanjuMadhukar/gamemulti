@@ -6,7 +6,6 @@ import { LocalPerson } from '../models/Characters';
 import { soundEngine } from '../audio/soundEngine';
 import { playerMotion, ride } from '../utils/physicsEventsBridge';
 
-export const KIRANA_SPOT = { x: -13.5, z: 4.5, name: 'Basantapur Kirana Pasal' };
 export const HOSPITAL_SPOT = { x: 18.5, z: 12.0, name: 'City Hospital & Clinic' };
 export const BUS_STOP_SPOT = { x: -4.5, z: 13.5, name: 'Sajha Bus Stop' };
 
@@ -60,18 +59,6 @@ export function tryCityInteract(
   onSetTarget: (id: string) => void,
   onToast: (msg: string) => void
 ): boolean {
-  // 1. Kirana & Souvenir Shop
-  if (Math.hypot(px - KIRANA_SPOT.x, pz - KIRANA_SPOT.z) < 3.4) {
-    if (key === 'f') {
-      if (npr < 30) onToast('Not enough NPR for Water (NPR 30)');
-      else onSpend(30, 20, 'Bought Cold Water (+20 HP)');
-    } else {
-      if (npr < 60) onToast('Not enough NPR for Wai-Wai (NPR 60)');
-      else onSpend(60, 35, 'Bought Wai-Wai Snack (+35 HP)');
-    }
-    return true;
-  }
-
   // 1b. Hospital & Pharmacy
   if (Math.hypot(px - HOSPITAL_SPOT.x, pz - HOSPITAL_SPOT.z) < 4.2) {
     if (key === 'f') {
@@ -133,26 +120,23 @@ export function tryCityInteract(
 }
 
 export function getCityServicePrompt(px: number, pz: number): string {
-  if (Math.hypot(px - KIRANA_SPOT.x, pz - KIRANA_SPOT.z) < 3.4) {
-    return '[F] Buy Water (NPR 30) · [G] Buy Wai-Wai (NPR 60)';
-  }
   if (Math.hypot(px - HOSPITAL_SPOT.x, pz - HOSPITAL_SPOT.z) < 4.2) {
-    return '[F] Hospital Checkup (NPR 80 → Full HP) · [G] First-Aid Kit (NPR 50)';
+    return '[E] Hospital Checkup (NPR 80 → Full HP) · [G] First-Aid Kit (NPR 50)';
   }
   if (Math.hypot(px - BUS_STOP_SPOT.x, pz - BUS_STOP_SPOT.z) < 3.6) {
     const nextStop = BUS_STOPS[(cityServiceState.busStopIdx + 1) % BUS_STOPS.length];
-    return `[F] Ride Sajha Bus to ${nextStop.name} (NPR 25)`;
+    return `[E] Ride Sajha Bus to ${nextStop.name} (NPR 25)`;
   }
   if (cityServiceState.activeJob) {
     const job = cityServiceState.activeJob;
     if (Math.hypot(px - job.toX, pz - job.toZ) < 6.5) {
-      return `[F] Drop off ${job.fromName} (+NPR ${job.fare})`;
+      return `[E] Drop off ${job.fromName} (+NPR ${job.fare})`;
     }
   } else {
     for (const p of PASSENGER_SPOTS) {
       if (Math.hypot(px - p.x, pz - p.z) < 3.8) {
         const dest = LANDMARKS.find((l) => l.id === p.toId) || LANDMARKS[0];
-        return `[F] Give ${p.name} a lift to ${dest.name} (NPR ${p.fare})`;
+        return `[E] Give ${p.name} a lift to ${dest.name} (NPR ${p.fare})`;
       }
     }
   }
@@ -176,47 +160,6 @@ function signTex(text: string, sub: string, bg: string, fg: string) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
-}
-
-/** Realistic Nepali Kirana & Souvenir shop with shopkeeper */
-function KiranaShop() {
-  const tex = useMemo(() => signTex('किराना पसल · SHOP', 'Water NPR 30 · Wai-Wai NPR 60', '#1f4d3a', '#f7f3e9'), []);
-  useEffect(() => () => tex.dispose(), [tex]);
-
-  return (
-    <group position={[KIRANA_SPOT.x, 0, KIRANA_SPOT.z]} rotation={[0, 0.4, 0]}>
-      {/* Wooden counter */}
-      <mesh position={[0, 0.52, 0.7]} castShadow receiveShadow>
-        <boxGeometry args={[3.4, 1.04, 0.8]} />
-        <meshStandardMaterial color="#6b4423" roughness={0.86} />
-      </mesh>
-      {/* Back wall with colorful shelves */}
-      <mesh position={[0, 1.35, -0.6]} castShadow receiveShadow>
-        <boxGeometry args={[3.6, 2.7, 0.25]} />
-        <meshStandardMaterial color="#d8c6a6" roughness={0.9} />
-      </mesh>
-      {/* Goods boxes on shelves */}
-      {[-1.1, -0.5, 0.1, 0.7, 1.2].map((sx, i) => (
-        <mesh key={i} position={[sx, 1.3 + (i % 2) * 0.42, -0.4]} castShadow>
-          <boxGeometry args={[0.38, 0.28, 0.22]} />
-          <meshStandardMaterial color={['#dc2626', '#2563eb', '#eab308', '#16a34a', '#ea580c'][i]} roughness={0.6} />
-        </mesh>
-      ))}
-      {/* Corrugated awning */}
-      <mesh position={[0, 2.75, 0.45]} rotation={[0.18, 0, 0]} castShadow>
-        <boxGeometry args={[3.9, 0.1, 2.2]} />
-        <meshStandardMaterial color="#1f4d3a" roughness={0.75} />
-      </mesh>
-      <mesh position={[0, 2.6, 1.56]}>
-        <planeGeometry args={[3.2, 0.56]} />
-        <meshStandardMaterial map={tex} roughness={0.5} />
-      </mesh>
-      {/* Shopkeeper */}
-      <group position={[0, 0, -0.05]}>
-        <LocalPerson variant={2} phase={1.4} />
-      </group>
-    </group>
-  );
 }
 
 /** Green & cream Sajha Yatayat local city bus cruising a loop */
@@ -392,7 +335,6 @@ function HospitalClinic() {
 export function CityServices() {
   return (
     <group name="city-services">
-      <KiranaShop />
       <HospitalClinic />
       <BusStopShelter />
       <SajhaBus />

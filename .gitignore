@@ -1,8 +1,11 @@
 node_modules/
 dist/
+dist-app/
 .env
 .env.local
 *.log
 *.zip
 .DS_Store
 Thumbs.db
+public/api/config.local.php
+.local/

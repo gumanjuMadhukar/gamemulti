@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { arenaState } from '../utils/arenaState';
+import { gyroLook, prefs } from '../utils/controls';
+import { liftAt, terrain } from '../world/terrain';
+import { touch } from '../touch/input';
+import { menuIsOpen, mouseLook, takeMouse } from '../utils/mouseLook';
 
 /** Smooth aerial Nepal Mountain Rescue Helicopter mode */
 export function HelicopterMode() {
@@ -13,32 +18,75 @@ export function HelicopterMode() {
   const vel = useRef(new THREE.Vector3());
   const keys = useRef<Record<string, boolean>>({});
   const look = useRef(new THREE.Vector3());
+  const aim = useRef({ yaw: 0, pitch: 0, zoom: 1, forward: false });
 
+  useEffect(() => { terrain.follow = pos.current; return () => { terrain.follow = null; }; }, []);
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
+      const k = (e.key ?? '').toLowerCase();
+      if (!k) return;
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (!e.repeat && /^[wasd]$/.test(k)) takeMouse();
       keys.current[k] = true;
     };
     const up = (e: KeyboardEvent) => {
-      keys.current[e.key.toLowerCase()] = false;
+      keys.current[(e.key ?? '').toLowerCase()] = false;
     };
+    const blur = () => { keys.current = {}; aim.current.forward = false; };
+    const onCanvas = (e: MouseEvent) => (e.target as HTMLElement)?.tagName === 'CANVAS';
+    const press = (e: MouseEvent) => { if (onCanvas(e)) { takeMouse(); if (e.button === 2) aim.current.forward = true; } };
+    const release = (e: MouseEvent) => { if (e.button === 2) aim.current.forward = false; };
+    const move = (e: MouseEvent) => {
+      if (!document.pointerLockElement && !(onCanvas(e) && !menuIsOpen() && (e.buttons || mouseLook.refused))) return;
+      const k = 0.0026 * arenaState.sensitivity, cap = (v: number) => Math.max(-60, Math.min(60, v));
+      aim.current.yaw -= cap(e.movementX) * k;
+      aim.current.pitch = THREE.MathUtils.clamp(aim.current.pitch + cap(e.movementY) * k * (arenaState.invertY ? 1 : -1), -0.9, 0.5);
+    };
+    const wheel = (e: WheelEvent) => { if (onCanvas(e)) { e.preventDefault(); aim.current.zoom = THREE.MathUtils.clamp(aim.current.zoom + e.deltaY * 0.0009, 0.6, 2); } };
+    const menu = (e: MouseEvent) => { if (onCanvas(e)) e.preventDefault(); };
+    const touch = (e: Event) => {
+      const { dx, dy } = (e as CustomEvent<{ dx: number; dy: number }>).detail, s = 0.0042 * arenaState.sensitivity * prefs.touchSens;
+      aim.current.yaw -= dx * s;
+      aim.current.pitch = THREE.MathUtils.clamp(aim.current.pitch + dy * s * (arenaState.invertY ? 1 : -1), -0.9, 0.5);
+    };
+    window.addEventListener('empire:touch-look', touch);
+    window.addEventListener('mousedown', press);
+    window.addEventListener('mouseup', release);
+    window.addEventListener('mousemove', move);
+    window.addEventListener('wheel', wheel, { passive: false });
+    window.addEventListener('contextmenu', menu);
     window.addEventListener('keydown', down, { passive: false });
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
+      window.removeEventListener('empire:touch-look', touch);
+      window.removeEventListener('mousedown', press);
+      window.removeEventListener('mouseup', release);
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('wheel', wheel);
+      window.removeEventListener('contextmenu', menu);
     };
   }, []);
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
     const k = keys.current;
-    const fwd = (k['w'] || k['arrowup'] ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0);
-    const turn = (k['a'] || k['arrowleft'] ? 1 : 0) - (k['d'] || k['arrowright'] ? 1 : 0);
+    const a = aim.current;
+    const fwd = (k['w'] || k['arrowup'] || a.forward ? 1 : 0) - (k['s'] || k['arrowdown'] ? 1 : 0) + touch.y;
+    const keyTurn = (k['a'] || k['arrowleft'] ? 1 : 0) - (k['d'] || k['arrowright'] ? 1 : 0) - touch.x;
+    a.yaw += keyTurn * 1.5 * dt;
+    const tilt = gyroLook(0, 1);
+    if (tilt) { a.yaw += tilt.yaw; a.pitch = THREE.MathUtils.clamp(a.pitch + tilt.pitch, -0.9, 0.5); }
+    // The nose swings round to where the mouse looks
+    const off = a.yaw - yaw.current;
+    const turn = THREE.MathUtils.clamp(off * 2.2, -1, 1);
     const climb = (k[' '] ? 1 : 0) - (k['shift'] ? 1 : 0);
 
-    yaw.current += turn * 1.5 * dt;
+    yaw.current += off * (1 - Math.exp(-3.2 * dt));
     const accel = 22;
     vel.current.x += -Math.sin(yaw.current) * fwd * accel * dt;
     vel.current.z += -Math.cos(yaw.current) * fwd * accel * dt;
@@ -59,10 +107,11 @@ export function HelicopterMode() {
 
     // Cinematic helicopter chase camera
     const desired = new THREE.Vector3(
-      pos.current.x + Math.sin(yaw.current) * 14,
-      pos.current.y + 4.8,
-      pos.current.z + Math.cos(yaw.current) * 14
+      pos.current.x + Math.sin(a.yaw) * 14 * a.zoom * Math.cos(a.pitch),
+      Math.max(2, pos.current.y + 4.8 - Math.sin(a.pitch) * 14 * a.zoom),
+      pos.current.z + Math.cos(a.yaw) * 14 * a.zoom * Math.cos(a.pitch)
     );
+    desired.y = Math.max(desired.y, liftAt(desired.x, desired.z) + 1.5);
     camera.position.lerp(desired, 1 - Math.exp(-7 * dt));
     look.current.lerp(pos.current, 1 - Math.exp(-9 * dt));
     camera.lookAt(look.current);

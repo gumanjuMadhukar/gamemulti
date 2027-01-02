@@ -5,12 +5,25 @@ declare(strict_types=1);
  * Empire Rule (by madhukargumanju) — Shared PHP 8.2 API Config, Auth & Admin Middleware
  */
 
+// Real credentials live only on the server, in api/config.local.php. Deploys never touch that file, e.g.:
+//   <?php putenv('EMPIRE_DB_PASS=...'); putenv('EMPIRE_APP_KEY=a-long-random-string');
+// EMPIRE_APP_KEY encrypts the gateway keys and tokens saved in the admin panel.
+if (is_file(__DIR__ . '/config.local.php')) {
+    require __DIR__ . '/config.local.php';
+}
+
+date_default_timezone_set('UTC');
+ini_set('display_errors', '0');
+
+require_once __DIR__ . '/lib/schema.php';
+require_once __DIR__ . '/lib/settings.php';
+require_once __DIR__ . '/lib/limits.php';
+
 const DB_HOST = 'localhost';
 const DB_NAME = 'emperor_empirerule';
 const DB_USER = 'emperor_empirerule';
 const DB_PASS = 'CHANGE_ME_STRONG_PASSWORD';
 const CURRENT_SEASON_ID = 'S01';
-const PAYMENT_WEBHOOK_SECRET = 'CHANGE_ME_WEBHOOK_SECRET';
 
 function send_cors_headers(): void {
     $origin = $_SERVER['HTTP_ORIGIN'] ?? '*';
@@ -54,7 +67,15 @@ function get_pdo(): PDO {
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
+        PDO::MYSQL_ATTR_INIT_COMMAND => "SET time_zone = '+00:00'",
     ]);
+    try {
+        ensure_schema($pdo);
+    } catch (Throwable $e) {
+        error_log('Empire Rule schema update failed: ' . $e->getMessage());
+        $pdo = null;
+        throw $e;
+    }
     return $pdo;
 }
 
@@ -70,6 +91,15 @@ function get_bearer_token(): ?string {
         return $m[1];
     }
     return null;
+}
+
+function reject_if_banned(array $user): void {
+    if (($user['ban_status'] ?? 'active') === 'perm_ban') {
+        json_response(['ok' => false, 'error' => 'Account permanently banned: ' . ($user['ban_reason'] ?: 'Policy violation')], 403);
+    }
+    if (($user['ban_status'] ?? 'active') === 'temp_ban' && !empty($user['ban_until']) && strtotime($user['ban_until']) > time()) {
+        json_response(['ok' => false, 'error' => 'Account suspended until ' . $user['ban_until']], 403);
+    }
 }
 
 function require_auth_user(PDO $pdo): array {
@@ -90,33 +120,26 @@ function require_auth_user(PDO $pdo): array {
     if (!$user) {
         json_response(['ok' => false, 'error' => 'Session expired or invalid.'], 401);
     }
-    if (($user['ban_status'] ?? 'active') === 'perm_ban') {
-        json_response(['ok' => false, 'error' => 'Account permanently banned: ' . ($user['ban_reason'] ?: 'Policy violation')], 403);
-    }
-    if (($user['ban_status'] ?? 'active') === 'temp_ban' && !empty($user['ban_until']) && strtotime($user['ban_until']) > time()) {
-        json_response(['ok' => false, 'error' => 'Account suspended until ' . $user['ban_until']], 403);
-    }
+    reject_if_banned($user);
     return $user;
 }
 
-function require_admin_user(PDO $pdo): array {
-    $user = require_auth_user($pdo);
-    $role = $user['role'] ?? 'player';
-    if (!in_array($role, ['admin', 'moderator'], true)) {
-        json_response(['ok' => false, 'error' => 'Admin or moderator privileges required.'], 403);
-    }
-    return $user;
+/** Signed-in player, or null when there is no valid session. Never ends the request. */
+function optional_user_id(PDO $pdo): ?int {
+    $token = get_bearer_token();
+    if (!$token) return null;
+    $stmt = $pdo->prepare('SELECT user_id FROM auth_sessions WHERE token_hash = ? AND expires_at > NOW()');
+    $stmt->execute([hash('sha256', $token)]);
+    $id = $stmt->fetchColumn();
+    return $id === false ? null : (int) $id;
 }
 
 function log_admin_action(PDO $pdo, int $adminId, string $action, string $targetType, string $targetId, array $details = []): void {
-    try {
-        $pdo->prepare(
-            'INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details_json)
-             VALUES (?, ?, ?, ?, ?)'
-        )->execute([$adminId, $action, $targetType, $targetId, json_encode($details)]);
-    } catch (Throwable $e) {
-        // Non-blocking if audit table not yet migrated
-    }
+    // Deliberately not caught: an admin change that cannot be recorded should fail loudly
+    $pdo->prepare(
+        'INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details_json)
+         VALUES (?, ?, ?, ?, ?)'
+    )->execute([$adminId, $action, $targetType, $targetId, json_encode($details, JSON_UNESCAPED_UNICODE)]);
 }
 
 function default_loadout(): array {

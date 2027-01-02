@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 
 const TIPS = [
@@ -11,6 +11,9 @@ const TIPS = [
 ];
 
 export function BootScreen({ onReady }: { onReady: () => void }) {
+  // The page behind redraws many times a second with a new function each time, which must not start the bar again
+  const ready = useRef(onReady);
+  ready.current = onReady;
   const [stage, setStage] = useState<'splash' | 'loading'>('splash');
   const [pct, setPct] = useState(0);
   const [status, setStatus] = useState('Initializing WebGL Tactical Engine...');
@@ -40,11 +43,11 @@ export function BootScreen({ onReady }: { onReady: () => void }) {
         setStatus(cur.s);
       } else {
         window.clearInterval(id);
-        onReady();
+        ready.current();
       }
     }, 340);
     return () => { alive = false; window.clearInterval(id); };
-  }, [stage, onReady]);
+  }, [stage]);
 
   const skipAndUnlock = () => {
     soundEngine.init();

@@ -1,0 +1,72 @@
+name: Build Android app
+
+# Actions -> Build Android app -> Run workflow. The finished files are at the bottom of the run's page.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version players see
+        required: false
+        default: '1.0'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      APP_VERSION: ${{ inputs.version }}
+      # Google Play only accepts an update whose number is higher than the last one
+      APP_BUILD: ${{ github.run_number }}
+      HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - run: npm ci
+
+      - name: Build the game and copy it into the app
+        env:
+          VITE_WS_URL: ${{ vars.VITE_WS_URL }}
+        run: |
+          if [ -z "$VITE_WS_URL" ]; then
+            echo "::error::Set the VITE_WS_URL repository variable to the address of the game server first. The app keeps this address, so a temporary tunnel will not do."
+            exit 1
+          fi
+          export BUILD_ID=$(git rev-parse --short=7 HEAD)
+          npm run app
+          chmod +x android/gradlew
+
+      - name: Test build (APK)
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon assembleDebug
+          mkdir -p ../out && cp app/build/outputs/apk/debug/app-debug.apk ../out/empire-rule-test.apk
+
+      - name: Signed build (APK and Google Play bundle)
+        if: env.HAS_KEY == 'true'
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          export KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          ./gradlew --no-daemon assembleRelease bundleRelease
+          rm -f "$KEYSTORE_FILE"
+          cp app/build/outputs/apk/release/app-release.apk ../out/empire-rule.apk
+          cp app/build/outputs/bundle/release/app-release.aab ../out/empire-rule.aab
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: empire-rule-android
+          path: out/

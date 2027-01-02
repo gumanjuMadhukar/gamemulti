@@ -1,7 +1,9 @@
+import { prefs } from '../../utils/controls';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { soundEngine } from '../../audio/soundEngine';
+import { Hatchback } from '../../models/Vehicles';
 import { ride } from '../../utils/rideState';
 
 export const raceTelemetry = {
@@ -77,15 +79,18 @@ export function RaceMode({
     raceTelemetry.finished = false;
     finishSent.current = false;
 
-    const down = (e: KeyboardEvent) => { keys.current[e.key.toLowerCase()] = true; };
-    const up = (e: KeyboardEvent) => { keys.current[e.key.toLowerCase()] = false; };
+    const down = (e: KeyboardEvent) => { if (!e.key) return; keys.current[e.key.toLowerCase()] = true; };
+    const up = (e: KeyboardEvent) => { if (!e.key) return; keys.current[e.key.toLowerCase()] = false; };
+    const blur = () => { keys.current = {}; };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
     return () => {
       raceTelemetry.active = false;
       checker.dispose();
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
     };
   }, [checker]);
 
@@ -103,7 +108,7 @@ export function RaceMode({
       raceTelemetry.nitro = Math.min(100, raceTelemetry.nitro + 8 * dt);
     }
     if (camera instanceof THREE.PerspectiveCamera) {
-      const targetFov = boosting ? 76 : 56 + Math.min(12, Math.abs(ride.bike.v) * 0.45);
+      const targetFov = prefs.fov + (boosting ? 20 : 0) + (boosting ? 0 : 1) * Math.min(12, Math.abs(ride.bike.v) * 0.45);
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * 6);
       camera.updateProjectionMatrix();
     }
@@ -195,27 +200,10 @@ export function RaceMode({
         </mesh>
       </group>
 
-      {/* AI Rival Supercars */}
+      {/* AI rivals */}
       {rivals.current.map((rv, i) => (
         <group key={i} ref={(el) => { rivalRefs.current[i] = el; }}>
-          <mesh position={[0, 0.55, 0]} castShadow>
-            <boxGeometry args={[1.9, 0.65, 4.2]} />
-            <meshStandardMaterial color={rv.color} metalness={0.65} roughness={0.28} />
-          </mesh>
-          <mesh position={[0, 1.02, -0.25]} castShadow>
-            <boxGeometry args={[1.6, 0.48, 2.0]} />
-            <meshStandardMaterial color="#111827" metalness={0.85} roughness={0.18} />
-          </mesh>
-          <mesh position={[0, 0.92, -2.0]}>
-            <boxGeometry args={[1.8, 0.08, 0.35]} />
-            <meshStandardMaterial color="#1f2937" metalness={0.7} />
-          </mesh>
-          {[-0.65, 0.65].map((tx) => (
-            <mesh key={tx} position={[tx, 0.52, -2.12]}>
-              <boxGeometry args={[0.38, 0.14, 0.04]} />
-              <meshBasicMaterial color="#ef4444" />
-            </mesh>
-          ))}
+          <Hatchback color={rv.color} />
         </group>
       ))}
     </group>

@@ -35,6 +35,8 @@ export interface BattleMapTheme {
   fogColor: string;
   fogNear: number;
   fogFar: number;
+  /** Exponential haze instead of the linear near/far fog. */
+  fogDensity?: number;
   skyTop: string;
   skyHorizon: string;
   sunColor: string;
@@ -85,19 +87,20 @@ export const BATTLE_MAP_THEMES: Record<BattleMapId, BattleMapTheme> = {
     styleTag: 'MIRAMAR · ARID SAND & RUINS',
     description: '1km-radius sun-scorched canyon with adobe ruins, sandstone mesas, rusted fuel silos, desert containers, and long sniper sightlines.',
     radius: 950,
-    groundColor: '#c49d70',
+    groundColor: '#c9a87c',
     groundTint: '#b88c5e',
-    outerColor: '#9c744c',
-    fogColor: '#dfc099',
+    outerColor: '#b89872',
+    fogColor: '#d8c7ad',
     fogNear: 130,
     fogFar: 600,
-    skyTop: '#3d74ad',
-    skyHorizon: '#e5c8a3',
-    sunColor: '#ffe7be',
-    sunIntensity: 3.6,
-    hemiSky: '#e8d0ad',
-    hemiGround: '#7a593a',
-    wallColors: ['#b89168', '#9c7856', '#c7a780'],
+    fogDensity: 0.005,
+    skyTop: '#4f7fae',
+    skyHorizon: '#d8c7ad',
+    sunColor: '#fff1d6',
+    sunIntensity: 2.8,
+    hemiSky: '#c8d8e8',
+    hemiGround: '#b89872',
+    wallColors: ['#cbb291', '#b59c7d', '#d6c3a2'],
     containerColors: ['#7a4028', '#524942', '#825634'],
     rockColor: '#9e7452',
     foliageColor: '#54693a',
@@ -134,30 +137,30 @@ export const BATTLE_MAP_THEMES: Record<BattleMapId, BattleMapTheme> = {
   },
   bhaktapur: {
     id: 'bhaktapur',
-    name: 'Fortress Urban',
-    codename: 'BHAKTAPUR CQB',
-    styleTag: 'CS / URBAN · BRICK COMPOUNDS',
-    description: '1km-radius dense urban combat district with multi-block brick buildings, alley chokepoints, roadblocks, and market stalls.',
+    name: 'Taumadhi Square',
+    codename: 'NYATAPOLA TEMPLE · BHAKTAPUR',
+    styleTag: 'FEATURED · REAL 3D HERITAGE SQUARE',
+    description: 'Fight across Bhaktapur’s iconic Taumadhi Square: climb Nyatapola’s 5-tier stone stairs & guardian terraces, flank Bhairabnath Temple, and use Newari brick cafes as cover.',
     radius: 950,
-    groundColor: '#7a7268',
-    groundTint: '#8a8175',
-    outerColor: '#5b5650',
-    fogColor: '#c7c2ba',
+    groundColor: '#8d7a69',
+    groundTint: '#9c8671',
+    outerColor: '#69584a',
+    fogColor: '#d9bca0',
     fogNear: 95,
     fogFar: 460,
-    skyTop: '#496a8a',
-    skyHorizon: '#cbc7c0',
-    sunColor: '#ffefd9',
-    sunIntensity: 3.0,
-    hemiSky: '#b8c4d0',
-    hemiGround: '#4a433c',
-    wallColors: ['#8c5440', '#736e66', '#9e6850'],
-    containerColors: ['#2c3e4f', '#5c3329', '#3a4240'],
-    rockColor: '#696662',
+    skyTop: '#3e6e9c',
+    skyHorizon: '#e0c2a4',
+    sunColor: '#ffe7bf',
+    sunIntensity: 3.1,
+    hemiSky: '#b8cbe0',
+    hemiGround: '#825e46',
+    wallColors: ['#ab5c42', '#9c523b', '#8f4b37'],
+    containerColors: ['#4a2d1d', '#7a3324', '#3d4a44'],
+    rockColor: '#7a7064',
     foliageColor: '#3f5236',
     foliageKind: 'bush',
-    groundTexture: 'asphalt',
-    spawnPoints: [[0, 24], [-20, 20], [20, 22], [-30, 34], [28, 30]]
+    groundTexture: 'paving',
+    spawnPoints: [[0, 14], [-10, 18], [10, 18], [-12, 6], [12, 6]]
   },
   patan: {
     id: 'patan',
@@ -187,6 +190,14 @@ export const BATTLE_MAP_THEMES: Record<BattleMapId, BattleMapTheme> = {
     spawnPoints: [[0, 30], [-22, 36], [24, 34], [-36, 16], [34, 18]]
   }
 };
+
+/** Where a team starts on a map */
+export function arenaSpawn(id: BattleMapId, team: string): { x: number; z: number; yaw: number } {
+  const [x, z] = id === 'bhaktapur' ? [0, team === 'bravo' ? -8 : 19.5] : BATTLE_MAP_THEMES[id].spawnPoints[0];
+  return { x, z, yaw: team === 'bravo' ? Math.PI : 0 };
+}
+/** Battlefields are about 1 km across around the origin. Anyone further out than this is lost, not playing. */
+export const ARENA_LIMIT = 1300;
 
 export interface GeneratedBattleMap {
   id: BattleMapId;

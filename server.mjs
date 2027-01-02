@@ -1,282 +1,129 @@
 import http from 'node:http';
-import fs from 'node:fs';
 import path from 'node:path';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { WebSocketServer, WebSocket } from 'ws';
+import { clusterHost, localHost } from './shared/gameHost.mjs';
+import { MAX_ROOM_PLAYERS } from './shared/roomServer.mjs';
+import { staticFiles } from './shared/staticFiles.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, 'dist');
 const PORT = Number(process.env.PORT || 4173);
+const PHP_API = process.env.PHP_API || '';
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.glb': 'model/gltf-binary',
-  '.hdr': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-  '.svg': 'image/svg+xml'
-};
+/**
+ * How many processes run the game: 1 (the default) keeps everything in this one. Set EMPIRE_WORKERS to a number,
+ * or to "auto" for one per processor core with one left over for web requests.
+ */
+const WORKERS = process.env.EMPIRE_WORKERS === 'auto' ? Math.max(1, availableParallelism() - 1) : Math.max(1, Math.min(64, Math.floor(Number(process.env.EMPIRE_WORKERS)) || 1));
+const game = WORKERS > 1 ? clusterHost(WORKERS) : localHost(DIST_DIR);
+const serveFile = staticFiles(DIST_DIR);
 
-/** @type {Map<string, { code: string, name: string, mode: string, maxPlayers: number, hostId: string, createdAt: number, clients: Map<string, { ws: WebSocket, player: any }> }>} */
-const rooms = new Map();
-let nextId = 1;
+/** Shared with the admin panel (Connections -> Game server key). Without it, the admin routes stay closed. */
+const ADMIN_KEY = process.env.EMPIRE_WS_ADMIN_KEY || '';
 
-function makeRoomCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = 'KTM';
-  for (let i = 0; i < 3; i++) code += chars[Math.floor(Math.random() * chars.length)];
-  return rooms.has(code) ? makeRoomCode() : code;
+function isAdminRequest(req) {
+  if (ADMIN_KEY.length < 16) return false;
+  const digest = (s) => createHash('sha256').update(s).digest();
+  return timingSafeEqual(digest(req.headers.authorization || ''), digest(`Bearer ${ADMIN_KEY}`));
 }
 
-function serializeRoom(room) {
-  return {
-    code: room.code,
-    name: room.name,
-    mode: room.mode,
-    maxPlayers: room.maxPlayers,
-    hostId: room.hostId,
-    count: room.clients.size,
-    players: Array.from(room.clients.values()).map((c) => c.player)
-  };
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
 }
 
-function broadcastRoom(room, payload, excludeWs = null) {
-  const raw = JSON.stringify(payload);
-  for (const { ws } of room.clients.values()) {
-    if (ws !== excludeWs && ws.readyState === WebSocket.OPEN) {
-      ws.send(raw);
-    }
+/** The public answers are the same for everyone, so a crowd at the sign-in screen costs one list a second */
+let roomsAnswer = { at: 0, body: '' };
+function publicRooms() {
+  if (Date.now() - roomsAnswer.at > 1000) {
+    const rooms = game.list().sort((a, b) => b.count - a.count).slice(0, 200);
+    roomsAnswer = { at: Date.now(), body: JSON.stringify({ rooms, maxPerRoom: MAX_ROOM_PLAYERS }) };
   }
+  return roomsAnswer.body;
 }
 
-function syncRoomMeta(room) {
-  broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+async function handleAdmin(req, res, urlPath) {
+  if (!isAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized.' });
+  if (req.method === 'GET' && urlPath === '/api/admin/rooms') return sendJson(res, 200, { ok: true, uptimeSec: Math.round(process.uptime()), node: process.version, ...(await game.snapshot()) });
+  if (req.method !== 'POST' || urlPath !== '/api/admin/command') return sendJson(res, 404, { ok: false, error: 'Not found.' });
+  let raw = '';
+  req.on('data', (chunk) => {
+    raw += chunk;
+    if (raw.length > 4096) req.destroy();
+  });
+  req.on('end', async () => {
+    let cmd;
+    try { cmd = JSON.parse(raw); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON.' }); }
+    const { status, body } = await game.command(cmd || {});
+    sendJson(res, status, body);
+  });
 }
 
 const server = http.createServer((req, res) => {
   const rawUrl = req.url || '/';
   const urlPath = rawUrl.split('?')[0];
 
+  if (urlPath.startsWith('/api/admin/') && !urlPath.endsWith('.php')) return handleAdmin(req, res, urlPath);
+
   // Health check endpoint for verifying Node server on WHM/cPanel
   if (urlPath === '/api/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.size, uptime: Math.round(process.uptime()) }));
-    return;
-  }
-
-  // Live public room directory API
-  if (urlPath === '/api/rooms') {
-    const list = Array.from(rooms.values()).map((r) => ({
-      code: r.code,
-      name: r.name,
-      mode: r.mode,
-      count: r.clients.size,
-      maxPlayers: r.maxPlayers
-    }));
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({ rooms: list }));
+    res.end(JSON.stringify({ ok: true, rooms: game.list().length, classic: game.classic(), workers: game.workers, uptime: Math.round(process.uptime()) }));
     return;
   }
 
-  let filePath = path.join(DIST_DIR, urlPath === '/' ? 'index.html' : urlPath);
-  if (!filePath.startsWith(DIST_DIR)) {
-    res.writeHead(403);
-    res.end('Forbidden');
+  // Live public room directory API (max 50 players per room + auto-overflow flag)
+  if (urlPath === '/api/rooms') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    res.end(publicRooms());
     return;
   }
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    filePath = path.join(DIST_DIR, 'index.html');
-  }
-  const ext = path.extname(filePath).toLowerCase();
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-  fs.createReadStream(filePath).pipe(res);
-});
 
-const wss = new WebSocketServer({ server, path: '/ws' });
-
-wss.on('connection', (ws) => {
-  const id = `p${nextId++}`;
-  /** @type {any} */
-  let currentRoom = null;
-  let currentPlayer = {
-    id,
-    name: `Rider ${nextId - 1}`,
-    color: '#7f1d1d',
-    x: 0,
-    y: 0.72,
-    z: 8,
-    yaw: 0,
-    speed: 0,
-    mounted: true,
-    muted: false
-  };
-
-  function leaveCurrentRoom(reason = '') {
-    if (!currentRoom) return;
-    const room = currentRoom;
-    room.clients.delete(id);
-    currentRoom = null;
-
-    if (reason) {
-      try { ws.send(JSON.stringify({ type: 'kicked', reason })); } catch {}
-    }
-
-    if (room.clients.size === 0) {
-      rooms.delete(room.code);
-      return;
-    }
-
-    if (room.hostId === id) {
-      room.hostId = room.clients.keys().next().value;
-    }
-    broadcastRoom(room, { type: 'player_leave', id });
-    syncRoomMeta(room);
+  // Matchmaking: the fullest room that still has space, or the code of a new one
+  if (urlPath === '/api/matchmake') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ ok: true, ...game.matchmake() }));
+    return;
   }
 
-  ws.on('message', (data) => {
-    let msg;
-    try {
-      msg = JSON.parse(String(data));
-    } catch {
-      return;
-    }
+  // With PHP_API set (npm run local does), accounts, shop and admin calls are passed on to the PHP service
+  if (PHP_API && (/^\/api\/[\w/-]+\.php$/i.test(urlPath) || urlPath.startsWith('/pay/')) && !/\/(lib|config|_boot)/i.test(urlPath)) {
+    const to = new URL(urlPath.startsWith('/pay/') ? rawUrl.replace(/^\/pay\/(\w+)\/([\w-]+).*$/, '/api/pay_return.php?p=$1&k=$2') : rawUrl, PHP_API);
+    const ask = http.request(to, { method: req.method, headers: { ...req.headers, host: req.headers.host || to.host } }, (ans) => { res.writeHead(ans.statusCode || 502, ans.headers); ans.pipe(res); });
+    ask.on('error', () => { if (!res.headersSent) sendJson(res, 502, { ok: false, error: 'The sign-in service is not running.' }); });
+    req.pipe(ask);
+    return;
+  }
 
-    if (msg.type === 'create_room' || msg.type === 'join_room') {
-      leaveCurrentRoom();
-      currentPlayer.name = String(msg.name || currentPlayer.name).slice(0, 18).trim() || currentPlayer.name;
-      currentPlayer.color = String(msg.color || currentPlayer.color);
-      currentPlayer.muted = false;
+  // Without the sign-in service the game plays offline. A plain answer says so, instead of an error each time it asks.
+  if (/^\/api\/(?!admin\/)[\w/-]+\.php$/i.test(urlPath) && !/\/(lib|sql|config)/i.test(urlPath)) {
+    // The phone app asks from its own address
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
+    if (urlPath === '/api/track.php') { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return; }
+    if (urlPath === '/api/manifest.php') return sendJson(res, 200, { ok: true, offline: true, chunks: [], releases: [] });
+    return sendJson(res, 200, { ok: false, offline: true, error: 'Accounts are switched off on this server. On your own computer, start the game with “npm run local” to sign in, or play as a guest.' });
+  }
 
-      let room = null;
-      if (msg.type === 'create_room') {
-        const code = makeRoomCode();
-        room = {
-          code,
-          name: String(msg.roomName || `${currentPlayer.name}'s Kathmandu Room`).slice(0, 32).trim(),
-          mode: String(msg.mode || 'Free Ride'),
-          maxPlayers: Math.min(24, Math.max(2, Number(msg.maxPlayers) || 12)),
-          hostId: id,
-          createdAt: Date.now(),
-          clients: new Map()
-        };
-        rooms.set(code, room);
-      } else {
-        const reqCode = String(msg.code || '').trim().toUpperCase();
-        room = rooms.get(reqCode);
-        if (!room) {
-          // Auto-create room if joining a custom shared code that isn't active yet
-          if (/^[A-Z0-9]{4,8}$/.test(reqCode)) {
-            room = {
-              code: reqCode,
-              name: `Room ${reqCode}`,
-              mode: 'Free Ride',
-              maxPlayers: 12,
-              hostId: id,
-              createdAt: Date.now(),
-              clients: new Map()
-            };
-            rooms.set(reqCode, room);
-          } else {
-            ws.send(JSON.stringify({ type: 'error', message: 'Invalid room code. Try creating a new room.' }));
-            return;
-          }
-        }
-        if (room.clients.size >= room.maxPlayers) {
-          ws.send(JSON.stringify({ type: 'error', message: `Room ${room.code} is full (${room.maxPlayers}/${room.maxPlayers}).` }));
-          return;
-        }
-      }
+  // The rest of the PHP API runs elsewhere
+  if (/^\/api\//i.test(urlPath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not available on the game server.');
+    return;
+  }
 
-      currentRoom = room;
-      room.clients.set(id, { ws, player: currentPlayer });
-      ws.send(JSON.stringify({ type: 'welcome', id, room: serializeRoom(room) }));
-      broadcastRoom(room, { type: 'player_join', player: currentPlayer }, ws);
-      syncRoomMeta(room);
-    } else if (msg.type === 'move' && currentRoom) {
-      currentPlayer.x = Number(msg.x) || 0;
-      currentPlayer.y = Number(msg.y) || 0.72;
-      currentPlayer.z = Number(msg.z) || 0;
-      currentPlayer.yaw = Number(msg.yaw) || 0;
-      currentPlayer.speed = Number(msg.speed) || 0;
-      currentPlayer.mounted = Boolean(msg.mounted);
-      broadcastRoom(currentRoom, { type: 'player_move', player: currentPlayer }, ws);
-    } else if (msg.type === 'chat' && currentRoom) {
-      if (currentPlayer.muted) {
-        ws.send(JSON.stringify({ type: 'error', message: 'You are muted by the room host.' }));
-        return;
-      }
-      const text = String(msg.text || '').trim().slice(0, 140);
-      if (!text) return;
-      broadcastRoom(currentRoom, {
-        type: 'chat',
-        id,
-        name: currentPlayer.name,
-        text,
-        x: currentPlayer.x,
-        z: currentPlayer.z,
-        ts: Date.now()
-      });
-    } else if (msg.type === 'voice' && currentRoom) {
-      if (currentPlayer.muted) return;
-      const audio = String(msg.audio || '');
-      if (!audio || audio.length > 380000) return;
-      broadcastRoom(currentRoom, {
-        type: 'voice',
-        id,
-        name: currentPlayer.name,
-        audio,
-        x: currentPlayer.x,
-        z: currentPlayer.z,
-        ts: Date.now()
-      }, ws);
-    } else if (msg.type === 'action' && currentRoom) {
-      broadcastRoom(currentRoom, {
-        type: 'action',
-        id,
-        name: currentPlayer.name,
-        kind: msg.kind === 'kick' ? 'kick' : 'punch',
-        x: currentPlayer.x,
-        z: currentPlayer.z,
-        ts: Date.now()
-      }, ws);
-    } else if (msg.type === 'kick_player' && currentRoom && currentRoom.hostId === id) {
-      const targetId = String(msg.targetId || '');
-      const entry = currentRoom.clients.get(targetId);
-      if (entry && targetId !== id) {
-        entry.ws.send(JSON.stringify({ type: 'kicked', reason: 'Removed by the room host.' }));
-        currentRoom.clients.delete(targetId);
-        broadcastRoom(currentRoom, { type: 'player_leave', id: targetId });
-        syncRoomMeta(currentRoom);
-      }
-    } else if (msg.type === 'promote_host' && currentRoom && currentRoom.hostId === id) {
-      const targetId = String(msg.targetId || '');
-      if (currentRoom.clients.has(targetId)) {
-        currentRoom.hostId = targetId;
-        syncRoomMeta(currentRoom);
-      }
-    } else if (msg.type === 'toggle_mute' && currentRoom && currentRoom.hostId === id) {
-      const targetId = String(msg.targetId || '');
-      const entry = currentRoom.clients.get(targetId);
-      if (entry) {
-        entry.player.muted = !entry.player.muted;
-        syncRoomMeta(currentRoom);
-      }
-    } else if (msg.type === 'leave_room') {
-      leaveCurrentRoom();
-    }
-  });
-
-  ws.on('close', () => {
-    leaveCurrentRoom();
-  });
+  serveFile(req, res, urlPath);
 });
+
+server.on('upgrade', (req, socket, head) => {
+  socket.on('error', () => {});
+  game.upgrade(req, socket, head);
+});
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { game.close(); process.exit(0); });
 
 server.listen(PORT, () => {
-  console.log(`Empire Rule Multiplayer Server (by madhukargumanju) running on port ${PORT}`);
+  console.log(`Empire Rule Multiplayer Server (by madhukargumanju) running on port ${PORT}${WORKERS > 1 ? ` with ${WORKERS} workers` : ''}`);
 });

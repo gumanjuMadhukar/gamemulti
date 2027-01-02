@@ -4,7 +4,19 @@ on:
   push:
     branches:
       - develop
+  # Also started from the admin panel: an empty version deploys the newest commit, a commit id brings back that one
   workflow_dispatch:
+    inputs:
+      version:
+        description: Commit to deploy (empty for the latest)
+        required: false
+        default: ''
+
+run-name: ${{ inputs.version && format('Deploy version {0}', inputs.version) || github.event.head_commit.message || 'Deploy latest' }}
+
+# Two deploys at once could leave files from both on the server
+concurrency:
+  group: deploy-cpanel
 
 jobs:
   build-and-deploy:
@@ -13,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -23,10 +37,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check PHP syntax
+        run: find public/api -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+
       - name: Build production bundle
         env:
-          VITE_WS_URL: wss://dose-madonna-rpg-employer.trycloudflare.com
-        run: npm run build
+          # Set the VITE_WS_URL repository variable once multiplayer has a permanent address;
+          # the trycloudflare fallback stops working whenever that tunnel restarts
+          VITE_WS_URL: ${{ vars.VITE_WS_URL || 'wss://dose-madonna-rpg-employer.trycloudflare.com' }}
+        run: |
+          export BUILD_ID=$(git rev-parse --short=7 HEAD)
+          npm run build
+          printf '{"commit":"%s","builtAt":"%s","run":"%s"}' "$BUILD_ID" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" > dist/build.json
 
       - name: Package dist/ into deploy.zip
         run: |
@@ -44,21 +66,38 @@ jobs:
           TARGET_DIR="/home/emperor/game.madhukargumanju.com.np"
           HOST="https://madhukargumanju.com.np:2083"
 
-          echo "Uploading deploy.zip to $TARGET_DIR..."
-          curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
+          # cPanel answers HTTP 200 even when it refuses a request, so the JSON reply has to be checked
+          echo "Uploading deploy.zip ($(du -h deploy.zip | cut -f1)) to $TARGET_DIR..."
+          REPLY=$(curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
             -F "dir=${TARGET_DIR}" \
             -F "overwrite=1" \
             -F "file-1=@deploy.zip" \
-            "${HOST}/execute/Fileman/upload_files"
+            "${HOST}/execute/Fileman/upload_files")
+          echo "$REPLY"
+          echo "$REPLY" | jq -e '.status == 1 and ((.data.failed // 0) == 0)' > /dev/null \
+            || { echo "::error::cPanel rejected the upload, see the reply above"; exit 1; }
 
-          echo ""
           echo "Extracting deploy.zip..."
-          curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
-            "${HOST}/json-api/cpanel?cpanel_jsonapi_apiversion=2&cpanel_jsonapi_module=Fileman&cpanel_jsonapi_func=fileop&op=extract&sourcefiles=${TARGET_DIR}/deploy.zip&destfiles=${TARGET_DIR}&overwrite=1"
+          REPLY=$(curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
+            "${HOST}/json-api/cpanel?cpanel_jsonapi_apiversion=2&cpanel_jsonapi_module=Fileman&cpanel_jsonapi_func=fileop&op=extract&sourcefiles=${TARGET_DIR}/deploy.zip&destfiles=${TARGET_DIR}&overwrite=1")
+          echo "$REPLY"
+          echo "$REPLY" | jq -e '(.cpanelresult.error // "") == ""' > /dev/null \
+            || { echo "::error::cPanel could not extract the package, see the reply above"; exit 1; }
 
-          echo ""
           echo "Removing temporary deploy.zip..."
           curl -fsSL -H "Authorization: cpanel emperor:${CPANEL_TOKEN}" \
             "${HOST}/json-api/cpanel?cpanel_jsonapi_apiversion=2&cpanel_jsonapi_module=Fileman&cpanel_jsonapi_func=fileop&op=unlink&sourcefiles=${TARGET_DIR}/deploy.zip"
-          echo ""
-          echo "Deploy complete!"
+
+      - name: Confirm the new build is live
+        env:
+          SITE: https://game.madhukargumanju.com.np
+        run: |
+          WANT=$(grep -oE 'assets/index-[^"]+\.js' dist/index.html | head -1)
+          for attempt in 1 2 3 4 5 6; do
+            GOT=$(curl -fsS -m 20 "$SITE/?v=$GITHUB_RUN_ID-$attempt" | grep -oE 'assets/index-[^"]+\.js' | head -1 || true)
+            if [ "$GOT" = "$WANT" ]; then echo "Live: $GOT"; exit 0; fi
+            echo "Attempt $attempt: site serves '$GOT', expected '$WANT'"
+            sleep 10
+          done
+          echo "::error::The site is still serving an older build"
+          exit 1

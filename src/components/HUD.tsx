@@ -1,18 +1,33 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { nodeUrl } from '../net/server';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CITY_LIST, CityId } from '../data/cities';
 import { LANDMARKS, TIME_PRESETS, WEATHER_PRESETS } from '../data/kathmandu';
 import { ChatMessage } from '../net/multiplayer';
 import { CameraMode, DeathBoxItem, GameMode, HudState, LandmarkPin, PostMatchSummary, RoadSeg, TimeMode, UserSettings, WeatherMode } from '../types';
 import { gameModeManager } from '../utils/gameModeManager';
+import { AREA_MODE_ORDER, AREA_MODES, AreaMode } from '../utils/areaMode';
 import { TANK_LITRES } from '../utils/bikeSim';
 import { ride } from '../utils/rideState';
+import { drive, parkedBikeState } from '../utils/driveState';
 import { QUALITY, QualityLevel } from '../utils/quality';
 import { Icon } from './Icon';
 import { TouchControls } from './TouchControls';
+import { fillScreen, onTouchChange, tapKey, touchOn } from '../touch/input';
+import { ControlsLayoutEditor } from './ControlsLayoutEditor';
+import { ControlsGuideModal } from './ControlsGuideModal';
+import { bindsFor } from '../data/controls';
+import { MouseHint } from './MouseHint';
+import { playerAct } from '../utils/playerAct';
 import { InteractiveMap } from './InteractiveMap';
 import { RADIO_STATIONS, radioEngine } from '../audio/radioEngine';
 import { computeGpsRoute, cardinalLabel } from '../utils/gpsRouter';
 import { ARENA_WEAPONS, arenaState } from '../utils/arenaState';
+import { aaaTelemetry } from '../scene/AAASystems';
+import { renderStats } from '../scene/RenderPipeline';
+import { VALLEY_CITIES } from '../world/valleyStore';
+
+/** Which of the three old kingdoms the rider is in, roughly: the rivers between them are the border */
+const valleyCity = (x: number, z: number) => (x > 7000 ? 'Bhaktapur' : z > 1900 && x > -1900 ? 'Lalitpur' : 'Kathmandu');
 import { viceState } from '../utils/viceState';
 
 const MODES: { id: GameMode; about: string }[] = [
@@ -21,6 +36,7 @@ const MODES: { id: GameMode; about: string }[] = [
   { id: 'Checkpoint Race', about: 'Six gates against the clock' },
   { id: 'Collect & Earn', about: 'Find brass mohars for NPR' },
   { id: 'Battle Arena', about: 'PUBG TDM & CS2 tactical warehouse' },
+  { id: 'Classic Battle', about: '40-player battle across Bhaktapur, 15 minutes' },
   { id: 'Helicopter', about: 'Fly rescue chopper over Nepal' }
 ];
 const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night', 'vice'];
@@ -175,6 +191,24 @@ const MiniMap = memo(function MiniMap({ roads, x, z, yaw, targetId, isVice }: { 
       c.fill();
     }
 
+    // Parked findable vehicles: amber diamond for Bullet motorcycle, colored squares for cars/taxis/tempos
+    c.save();
+    c.translate(parkedBikeState.x, parkedBikeState.z);
+    c.rotate(Math.PI / 4);
+    c.fillStyle = '#f59e0b';
+    c.fillRect(-4, -4, 8, 8);
+    c.strokeStyle = '#090d12';
+    c.lineWidth = 1.4;
+    c.strokeRect(-4, -4, 8, 8);
+    c.restore();
+    for (const v of drive.left) {
+      c.fillStyle = v.kind === 'taxi' ? '#facc15' : v.kind === 'tempo' ? '#34d399' : '#38bdf8';
+      c.fillRect(v.x - 4.2, v.z - 4.2, 8.4, 8.4);
+      c.strokeStyle = '#090d12';
+      c.lineWidth = 1.2;
+      c.strokeRect(v.x - 4.2, v.z - 4.2, 8.4, 8.4);
+    }
+
     if (ride.pump) {
       c.save();
       c.translate(ride.pump.x, ride.pump.z);
@@ -307,8 +341,8 @@ function Segment<T extends string>({ label, items, value, onPick }: { label: str
 }
 
 export function HUD({
-  state, roads, pins, mpOnline, onlineCount, roomCode, chatLog, quality, menuOpen, userSettings, postMatch, onClosePostMatch, onMenu, onQuality,
-  onSendChat, onOpenRoom, onOpenGarage, onSelectCity, onSelectMode, onOpenMissions, onOpenBuyMenu, onArenaRematch, onStartVoice, onStopVoice, onTimeChange, onWeatherChange,
+  state, roads, pins, mpOnline, onlineCount, roomCode, chatLog, quality, menuOpen, userSettings, postMatch, areaMode, onSelectAreaMode, onClosePostMatch, onMenu, onQuality,
+  onSendChat, onOpenRoom, onOpenGarage, onSelectCity, onSelectMode, onOpenMissions, onOpenBuyMenu, onArenaRematch, onGoHome, onExit, onStartVoice, onStopVoice, onTimeChange, onWeatherChange,
   onCameraChange, onToggleLight, onToggleSound, onSelectTarget
 }: {
   state: HudState;
@@ -322,6 +356,8 @@ export function HUD({
   menuOpen: boolean;
   userSettings?: UserSettings;
   postMatch?: PostMatchSummary | null;
+  areaMode: AreaMode;
+  onSelectAreaMode: (mode: AreaMode) => void;
   onClosePostMatch?: () => void;
   onMenu: (open: boolean) => void;
   onQuality: (q: QualityLevel) => void;
@@ -333,6 +369,8 @@ export function HUD({
   onOpenMissions?: () => void;
   onOpenBuyMenu?: () => void;
   onArenaRematch?: () => void;
+  onGoHome?: () => void;
+  onExit?: () => void;
   onStartVoice: () => void;
   onStopVoice: () => void;
   onTimeChange: (m: TimeMode) => void;
@@ -344,59 +382,51 @@ export function HUD({
 }) {
   const [chat, setChat] = useState('');
   const [mapOpen, setMapOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const touching = useSyncExternalStore(onTouchChange, touchOn);
   const [keybindsOpen, setKeybindsOpen] = useState(false);
+  const [layoutEditorOpen, setLayoutEditorOpen] = useState(false);
+  const [perfSnap, setPerfSnap] = useState({ fps: 0, frameMs: 0, pingMs: -1 });
   const [, arenaTick] = useState(0);
 
   useEffect(() => {
-    const onF1 = (e: KeyboardEvent) => {
-      if (e.key === 'F1') {
+    const id = window.setInterval(() => {
+      setPerfSnap({
+        fps: arenaState.fps,
+        frameMs: Math.round(renderStats.frameMs * 10) / 10,
+        pingMs: renderStats.pingMs
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const onF10 = (e: KeyboardEvent) => {
+      if (e.key === 'F10' || (e.key === 'F1' && !arenaState.active)) {
         e.preventDefault();
         setKeybindsOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setKeybindsOpen(false);
       }
     };
-    window.addEventListener('keydown', onF1);
-    return () => window.removeEventListener('keydown', onF1);
+    window.addEventListener('keydown', onF10);
+    return () => window.removeEventListener('keydown', onF10);
   }, []);
-  // Real smoothed FPS + live network RTT ping monitor
-  useEffect(() => {
-    let frames = 0;
-    let lastT = performance.now();
-    let raf = 0;
-    const step = (now: number) => {
-      frames++;
-      if (now - lastT >= 500) {
-        arenaState.fps = Math.round((frames * 1000) / (now - lastT));
-        frames = 0;
-        lastT = now;
-      }
-      raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, []);
-
+  // Live network RTT ping monitor (FPS is measured by RenderPipeline from frames actually drawn)
   useEffect(() => {
     if (!mpOnline) { arenaState.pingMs = 0; return; }
-    const customWs = (import.meta as unknown as { env?: { VITE_WS_URL?: string } }).env?.VITE_WS_URL;
-    const apiBase = customWs
-      ? customWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '')
-      : '';
     const checkPing = () => {
       const t0 = performance.now();
-      fetch(`${apiBase}/api/health`).then(() => {
+      fetch(nodeUrl('/api/health')).then(() => {
         arenaState.pingMs = Math.max(1, Math.round(performance.now() - t0));
       }).catch(() => {});
     };
     checkPing();
-    const pid = setInterval(checkPing, 3500);
-    return () => clearInterval(pid);
   }, [mpOnline]);
 
   useEffect(() => {
     if (state.gameMode !== 'Battle Arena' && state.gameMode !== 'Vice City') return;
-    const id = setInterval(() => arenaTick((n) => n + 1), 80);
+    const id = setInterval(() => arenaTick((n) => n + 1), touchOn() ? 160 : 80);
     return () => clearInterval(id);
   }, [state.gameMode]);
   const nowSec = performance.now() / 1000;
@@ -419,11 +449,65 @@ export function HUD({
   // "[F] Open door · [G] Buy" becomes keycaps followed by their action
   const actions = state.prompt.split(' · ').filter(Boolean).map((p) => p.match(/^\[(\w)\]\s*(.*)$/)).filter((m): m is RegExpMatchArray => !!m);
 
+  const place = state.gameMode === 'Battle Arena' ? 'battle' : state.gameMode === 'Helicopter' ? 'heli' : state.mounted ? 'drive' : 'foot';
+
   return (
-    <div className="hud">
+    <div className={`hud at-${place} ${state.gameMode === 'Vice City' ? 'in-vice' : ''} ${chatOpen ? 'chatting' : ''}`}>
+      {/* Velocity-based Motion Blur radial speed-streak vignette */}
+      {aaaTelemetry.motionBlurAmount > 0.04 && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 12,
+            background: `radial-gradient(circle, transparent 48%, rgba(255,255,255,${(aaaTelemetry.motionBlurAmount * 0.14).toFixed(3)}) 100%)`,
+            boxShadow: `inset 0 0 ${Math.round(aaaTelemetry.motionBlurAmount * 90)}px rgba(15,23,42,${(aaaTelemetry.motionBlurAmount * 0.45).toFixed(2)})`,
+            transition: 'opacity 0.08s linear'
+          }}
+        />
+      )}
+
+      {/* Toggleable [F3] AAA Graphics & Physics Pipeline HUD */}
+      {aaaTelemetry.hudOpen && (
+        <aside
+          style={{
+            position: 'fixed',
+            top: 76,
+            left: 20,
+            zIndex: 45,
+            width: 242,
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: 'rgba(10, 14, 20, 0.9)',
+            border: '1px solid rgba(56, 189, 248, 0.4)',
+            fontSize: 11,
+            color: '#e2e8f0',
+            lineHeight: 1.55,
+            pointerEvents: 'none'
+          }}
+        >
+          <b style={{ color: '#38bdf8', letterSpacing: '0.08em', display: 'block', marginBottom: 4 }}>
+            AAA RENDER PIPELINE [F9]
+          </b>
+          <div>{renderStats.drawCalls} draw calls · {Math.round(renderStats.triangles / 1000)}k tris · {renderStats.effectiveDpr.toFixed(2)}× resolution</div>
+          <div>✓ Texture Mapping &amp; PBR Materials</div>
+          <div>✓ GPU Instancing ({aaaTelemetry.instancedProps}+ props)</div>
+          <div>✓ Raymarched Clouds &amp; Emissive Maps</div>
+          <div>✓ Dynamic Lights &amp; Falloff ({aaaTelemetry.activeLights})</div>
+          <div>✓ Hard-Surface / Proc. Architecture</div>
+          <div>✓ Inverse Kinematics: {aaaTelemetry.ikActive ? 'ACTIVE' : 'OFF'}</div>
+          <div>✓ Traffic Simulation: {aaaTelemetry.trafficCount} AI cars</div>
+          <div>✓ Wet Surface Shading: {Math.round(aaaTelemetry.wetness * 100)}%</div>
+          <div>✓ Fracture Physics Shards: {aaaTelemetry.fractureShards}</div>
+          <div>✓ Volumetric Fire &amp; GPU Particles</div>
+          <div>✓ Trail Renderers &amp; Motion Blur ({Math.round(aaaTelemetry.motionBlurAmount * 100)}%)</div>
+        </aside>
+      )}
       {state.gameMode === 'Battle Arena' && (
         <>
-          {dmgFlash && (
+          {dmgFlash && !postMatch && !showScoreboard && (
             <>
               <div className="dmg-vignette" aria-hidden="true" />
               <div className="dmg-arc" style={{ transform: `translate(-50%, -50%) rotate(${arenaState.damageAngleDeg}deg)` }} aria-hidden="true" />
@@ -492,12 +576,12 @@ export function HUD({
           )}
 
           {/* Squad Scoreboard + BR Alive/Zone Timer + Real FPS/RTT */}
-          <div className="arena-score">
-            {gameModeManager.matchMode === 'arcade' ? (
+          <div className="arena-score" data-key="tab">
+            {(gameModeManager.matchMode === 'tdm' || gameModeManager.matchMode === 'arcade') ? (
               <>
                 <span className="sc-a">ALPHA {arenaState.alphaScore}/{arenaState.targetScore}</span>
                 <span className="sc-vs">
-                  {Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.fps} FPS · {mpOnline ? `${arenaState.pingMs} ms` : 'Local'}
+                  {gameModeManager.matchMode === 'tdm' ? '4v4 TDM · ' : ''}{Math.floor(arenaState.matchLeftSec / 60)}:{String(Math.floor(arenaState.matchLeftSec % 60)).padStart(2, '0')} · {arenaState.fps} FPS
                 </span>
                 <span className="sc-b">BRAVO {arenaState.bravoScore}/{arenaState.targetScore}</span>
               </>
@@ -629,7 +713,7 @@ export function HUD({
             <div className={`dmg-popup ${arenaState.lastPopup.zone}`}>{arenaState.lastPopup.label}</div>
           )}
           {arenaState.dropsNearPrompt && (
-            <div className="loot-prompt">{arenaState.dropsNearPrompt}</div>
+            <div className="loot-prompt" data-key="f">{arenaState.dropsNearPrompt}</div>
           )}
           {arenaState.respawnLeftSec > 0 && (
             <div className="respawn-overlay">
@@ -645,41 +729,37 @@ export function HUD({
             </div>
           )}
 
-          {/* Tactical Utility, Radio Quick-Commands & Buy Strip */}
+          {/* Active Tactical Augment Visual Overlays (F1 Cloak / F4 Smart Vision) */}
+          {performance.now() / 1000 < arenaState.cloakUntil && (
+            <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 14, boxShadow: 'inset 0 0 90px rgba(56,189,248,0.42)' }} aria-hidden="true" />
+          )}
+          {performance.now() / 1000 < arenaState.smartVisionUntil && (
+            <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 14, boxShadow: 'inset 0 0 95px rgba(245,166,35,0.45)', background: 'rgba(245,166,35,0.06)' }} aria-hidden="true" />
+          )}
+          {/* Tactical Utility, Augment Abilities & Classic Controls Strip */}
           <div className="util-bar">
-            <button type="button" onClick={() => onOpenBuyMenu?.()}><kbd>F2</kbd> Buy</button>
-            <button type="button" className="view-btn" onClick={() => { arenaState.fpv = !arenaState.fpv; arenaTick((n) => n + 1); }}><kbd>P</kbd> {arenaState.fpv ? 'FPV' : 'TPS'}</button>
-            <button type="button" onClick={() => setKeybindsOpen((v) => !v)}><kbd>F1</kbd> Keys</button>
-            <button type="button" onClick={() => { arenaState.radioCallout = { text: 'RADIO: "Enemy spotted ahead!"', ts: performance.now() / 1000 }; radioEngine.gunshot('knife'); arenaTick((n) => n + 1); }}>Ping</button>
-            <span><kbd>G</kbd> Frag ×{arenaState.grenades}</span>
-            <span><kbd>X</kbd> Flash ×{arenaState.flashbangs}</span>
-            <span><kbd>H</kbd> Med ×{arenaState.medkits}</span>
-            <span className={arenaState.stance !== 'stand' ? 'on' : ''}><kbd>C/Z</kbd> {arenaState.stance.toUpperCase()}</span>
+            <button type="button" onClick={() => onOpenBuyMenu?.()}><kbd>B</kbd> Buy</button>
+            <button type="button" className="view-btn" onClick={() => { arenaState.fpv = !arenaState.fpv; arenaTick((n) => n + 1); }}><kbd>P</kbd> {arenaState.fpv ? '1P View' : '3P View'}</button>
+            <button type="button" onClick={() => setKeybindsOpen((v) => !v)}><kbd>F10</kbd> Keys</button>
+            <button type="button" onClick={() => { if (document.pointerLockElement) document.exitPointerLock(); setLayoutEditorOpen(true); }}>Layout</button>
+            {onGoHome && <button type="button" onClick={() => { if (document.pointerLockElement) document.exitPointerLock(); onGoHome(); }}>Lobby</button>}
+            {onExit && <button type="button" style={{ background: 'rgba(185,28,28,0.65)', color: '#fff' }} onClick={() => { if (document.pointerLockElement) document.exitPointerLock(); onExit(); }}>Exit</button>}
+            <span className={performance.now() / 1000 < arenaState.cloakUntil ? 'on' : ''}><kbd>F1</kbd> Cloak</span>
+            <span className={performance.now() / 1000 < arenaState.armorActiveUntil ? 'on' : ''}><kbd>F2</kbd> Armor</span>
+            <span><kbd>F3</kbd> Dash</span>
+            <span className={performance.now() / 1000 < arenaState.smartVisionUntil ? 'on' : ''}><kbd>F4</kbd> Vision</span>
+            <span><kbd>G/MMB</kbd> Frag ×{arenaState.grenades}</span>
+            <span><kbd>Z</kbd> Med ×{arenaState.medkits}</span>
+            <span className={arenaState.inCover || arenaState.holstered || arenaState.stance !== 'stand' ? 'on' : ''}>
+              {arenaState.holstered ? 'HOLSTER [H]' : arenaState.inCover ? 'COVER [RMB]' : arenaState.stance.toUpperCase()}
+            </span>
           </div>
 
-          {keybindsOpen && (
-            <div className="buy-backdrop" onClick={() => setKeybindsOpen(false)} style={{ zIndex: 250 }}>
-              <div style={{ position: 'relative', maxWidth: 'min(980px, 94vw)' }} onClick={(e) => e.stopPropagation()}>
-                <img
-                  src="/assets/arena/keybinds_overlay.jpg"
-                  alt="Tactical Controls & Keybinds Diagram"
-                  style={{ width: '100%', borderRadius: 12, border: '1px solid rgba(255,255,255,0.22)', display: 'block', boxShadow: '0 28px 80px rgba(0,0,0,0.85)' }}
-                />
-                <button
-                  type="button"
-                  className="tdm-exit"
-                  style={{ position: 'absolute', top: 12, right: 12, background: 'rgba(15,23,42,0.9)' }}
-                  onClick={() => setKeybindsOpen(false)}
-                >
-                  Close [F1 / Esc]
-                </button>
-              </div>
-            </div>
-          )}
+
 
           {/* Crisp CS2 Bottom-Right Ammo, Fire Mode & Weapon Readout */}
           <div className="cs-ammo">
-            <small>{activeWeapon.label.toUpperCase()} · <span style={{ color: '#fde047' }}>{arenaState.fireMode.toUpperCase()} [B]</span></small>
+            <small>{activeWeapon.label.toUpperCase()} · <span style={{ color: '#fde047' }}>{arenaState.fireMode.toUpperCase()}{touching ? '' : ' [V]'}</span></small>
             <strong>
               {activeWeapon.id === 'knife' ? 'MELEE' : arenaState.reloading ? 'RLD' : arenaState.ammo[arenaState.weaponIdx]}
               {activeWeapon.id !== 'knife' && <span> / {activeWeapon.magSize}</span>}
@@ -689,7 +769,7 @@ export function HUD({
           {/* Bottom Weapon Slots Bar (1..5 incl. Knife) */}
           <div className="weapon-bar">
             {ARENA_WEAPONS.map((w, i) => (
-              <div key={w.id} className={`w-slot ${arenaState.weaponIdx === i ? 'active' : ''}`}>
+              <div key={w.id} data-key={w.key} className={`w-slot ${arenaState.weaponIdx === i ? 'active' : ''}`}>
                 <kbd>{w.key}</kbd>
                 <span>{w.label}</span>
                 <b>{w.id === 'knife' ? 'MELEE' : arenaState.reloading && arenaState.weaponIdx === i ? 'RELOAD...' : `${arenaState.ammo[i]}/${w.magSize}`}</b>
@@ -711,7 +791,7 @@ export function HUD({
 
           <div className="vice-panel">
             <button type="button" className="vice-btn" onClick={() => onOpenMissions?.()}>
-              <kbd>Q</kbd> Missions ({viceState.completedIds.size}/6)
+              <kbd>L</kbd> Missions ({viceState.completedIds.size}/6)
             </button>
             <div className="vice-radio">
               <span>♫</span>
@@ -768,7 +848,7 @@ export function HUD({
           )}
         </>
       )}
-      {state.gameMode === 'Helicopter' && (
+      {state.gameMode === 'Helicopter' && !touching && (
         <div className="toast" role="status">Helicopter: W/S Move · A/D Turn · Space Ascend · Shift Descend</div>
       )}
       <div className="pins-layer" aria-hidden="true">
@@ -813,22 +893,93 @@ export function HUD({
       </section>
 
       <nav className="tools" aria-label="Ride controls">
+        <span
+          className="tool"
+          title="Live FPS, frame time & network ping"
+          style={{
+            width: 'auto',
+            padding: '0 9px',
+            fontSize: 11,
+            fontWeight: 700,
+            fontVariantNumeric: 'tabular-nums',
+            gap: 6,
+            color: perfSnap.fps >= 55 ? '#86efac' : perfSnap.fps >= 30 ? '#fde047' : '#fca5a5',
+            pointerEvents: 'none'
+          }}
+        >
+          <span>{perfSnap.fps || '--'} FPS</span>
+          <span style={{ color: '#94a3b8' }}>·</span>
+          <span style={{ color: perfSnap.pingMs >= 0 && perfSnap.pingMs < 80 ? '#86efac' : perfSnap.pingMs >= 80 ? '#fde047' : '#cbd5e1' }}>
+            {mpOnline && perfSnap.pingMs >= 0 ? `${perfSnap.pingMs} ms` : 'LOCAL'}
+          </span>
+        </span>
         <button className="tool room" onClick={(e) => { e.currentTarget.blur(); onOpenRoom(); }}>
           <i className={mpOnline ? 'dot on' : 'dot'} />
           {mpOnline ? <><b>{roomCode}</b><Icon name="users" size={16} />{onlineCount}</> : 'Solo ride'}
         </button>
-        {tool('wrench', 'Garage', 'B', onOpenGarage)}
-        {tool('camera', `Camera: ${CAM_LABEL[state.cameraMode]}`, 'C', () => onCameraChange(next(CAM_ORDER, state.cameraMode)))}
-        {tool('sun', `Time: ${TIME_PRESETS[state.timeMode].label}`, 'T', () => onTimeChange(next(TIME_ORDER, state.timeMode)))}
-        {tool('cloud', `Weather: ${WEATHER_PRESETS[state.weatherMode].label}`, 'R', () => onWeatherChange(next(WEATHER_ORDER, state.weatherMode)))}
-        {tool('light', `Headlight ${state.headlightOn ? 'on' : 'off'}`, 'L', onToggleLight, state.headlightOn)}
+        {tool('wrench', 'Inventory / Garage', 'I', onOpenGarage)}
+        {tool('camera', `Camera: ${CAM_LABEL[state.cameraMode]}`, 'V', () => onCameraChange(next(CAM_ORDER, state.cameraMode)))}
+        {tool('sun', `Time: ${TIME_PRESETS[state.timeMode].label}`, '[', () => onTimeChange(next(TIME_ORDER, state.timeMode)))}
+        {tool('cloud', `Weather: ${WEATHER_PRESETS[state.weatherMode].label}`, ']', () => onWeatherChange(next(WEATHER_ORDER, state.weatherMode)))}
+        {tool('light', `Headlight ${state.headlightOn ? 'on' : 'off'}`, 'N', onToggleLight, state.headlightOn)}
         {tool(state.soundOn ? 'sound' : 'mute', `Sound ${state.soundOn ? 'on' : 'off'}`, '', onToggleSound)}
+        {onGoHome && (
+          <button
+            type="button"
+            className="tool"
+            title="Go to Home / Lobby Hub"
+            onClick={(e) => { e.currentTarget.blur(); if (document.pointerLockElement) document.exitPointerLock(); onGoHome(); }}
+            style={{ width: 'auto', padding: '0 10px', fontSize: 11, fontWeight: 700 }}
+          >
+            Home
+          </button>
+        )}
+        {onExit && (
+          <button
+            type="button"
+            className="tool"
+            title="Exit to Sign-In Screen"
+            onClick={(e) => { e.currentTarget.blur(); if (document.pointerLockElement) document.exitPointerLock(); onExit(); }}
+            style={{ width: 'auto', padding: '0 10px', fontSize: 11, fontWeight: 700, color: '#fca5a5' }}
+          >
+            Exit
+          </button>
+        )}
+        {touching && state.gameMode !== 'Battle Arena' && <button type="button" className={`tool keep ${chatOpen ? 'on' : ''}`} aria-label="Talk to riders nearby" aria-pressed={chatOpen} onClick={() => setChatOpen((v) => !v)}><Icon name="mic" /></button>}
         {tool('menu', 'Trip menu', 'M', () => onMenu(!menuOpen), menuOpen)}
       </nav>
+
+      {state.gameMode !== 'Battle Arena' && !menuOpen && (
+        <div className={`area-mode-bar ${state.gameMode === 'Vice City' ? 'vice' : ''}`} role="group" aria-label="Area crowd & event mode">
+          {AREA_MODE_ORDER.map((id) => (
+            <button
+              key={id}
+              type="button"
+              className={areaMode === id ? `on ${id}` : ''}
+              title={AREA_MODES[id].desc}
+              onClick={(e) => { e.currentTarget.blur(); onSelectAreaMode(id); }}
+            >
+              {AREA_MODES[id].label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {menuOpen && (
         <aside className="panel trip" aria-label="Trip menu">
           <header><h3>Trip</h3><button className="x" aria-label="Close trip menu" onClick={() => onMenu(false)}><Icon name="close" /></button></header>
+          {touching && (
+            <div className="quick" role="group" aria-label="Quick actions">
+              <button type="button" onClick={() => { onMenu(false); onOpenGarage(); }}><Icon name="wrench" />Garage</button>
+              <button type="button" onClick={() => { onMenu(false); tapKey('o'); }}><Icon name="menu" />Settings</button>
+              <button type="button" onClick={() => { onMenu(false); setLayoutEditorOpen(true); }}><Icon name="copy" />Buttons</button>
+              <button type="button" onClick={() => { onMenu(false); onOpenMissions?.(); }}><Icon name="crown" />Missions</button>
+              <button type="button" onClick={() => { onMenu(false); onOpenRoom(); }}><Icon name="users" />Squad</button>
+              <button type="button" aria-pressed={state.soundOn} onClick={onToggleSound}><Icon name={state.soundOn ? 'sound' : 'mute'} />Sound</button>
+              <button type="button" aria-pressed={state.headlightOn} onClick={onToggleLight}><Icon name="light" />Lights</button>
+              <button type="button" onClick={() => { onMenu(false); fillScreen(); }}><Icon name="camera" />Full screen</button>
+            </div>
+          )}
           <div className="field">
             <h4>City</h4>
             <div className="cities">
@@ -859,10 +1010,11 @@ export function HUD({
               ))}
             </div>
           </div>
+          <Segment label="Area Mode" value={areaMode} onPick={onSelectAreaMode} items={AREA_MODE_ORDER.map((id) => ({ id, label: AREA_MODES[id].label }))} />
           <Segment label="Time of day" value={state.timeMode} onPick={onTimeChange} items={TIME_ORDER.map((id) => ({ id, label: TIME_PRESETS[id].label.replace(' Hour', '') }))} />
           <Segment label="Weather" value={state.weatherMode} onPick={onWeatherChange} items={[{ id: 'clear', label: 'Clear' }, { id: 'rain', label: 'Rain' }, { id: 'mist', label: 'Mist' }]} />
           <Segment label="Graphics" value={quality} onPick={onQuality} items={(Object.keys(QUALITY) as QualityLevel[]).map((id) => ({ id, label: QUALITY[id].label }))} />
-          <div className="field">
+          <div className="field for-mouse">
             <h4>Mouse Aim Sensitivity</h4>
             <input
               type="range"
@@ -883,24 +1035,41 @@ export function HUD({
             </label>
           </div>
           <div className="field">
-            <h4>Mouse &amp; Keyboard Controls</h4>
-            <dl className="controls">
-              {([['Mouse / Drag', '360° look & aim'], ['Scroll Wheel', 'Zoom camera in/out'], ['Mid-Click', 'Reset camera'], ['Tab', 'Lock / unlock mouse'], ['Alt', 'Free-look orbit'], ['U', 'Mouse steering ON/OFF'], ['Shift', 'Full throttle / Sprint'], ['Space', 'Handbrake / Jump'], ['Z / X / V', 'Signals / Hazard'], ['H', 'Horn'], ['E', 'Mount / Dismount'], ['I / L', 'Engine / Headlight'], ['J / K', 'Punch / Kick'], ['Q / Y', 'Missions / Radio (Vice)']] as const).map(([k, what]) => (
-                <div key={k}><dt><kbd>{k}</kbd></dt><dd>{what}</dd></div>
-              ))}
-            </dl>
+            <h4>Controls &amp; Navigation</h4>
+            <div style={{ display: 'grid', gap: 6 }}>
+              <button type="button" className="chip" onClick={() => { onMenu(false); setLayoutEditorOpen(true); }}>Arrange the touch buttons</button>
+              {!touching && <button type="button" className="chip" onClick={() => { onMenu(false); setKeybindsOpen(true); }}>Open the keyboard guide and manual</button>}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 4 }}>
+                {onGoHome && (
+                  <button type="button" className="chip" onClick={() => { onMenu(false); onGoHome(); }}>
+                    Go to Home / Lobby
+                  </button>
+                )}
+                {onExit && (
+                  <button type="button" className="chip" style={{ borderColor: 'rgba(239,68,68,0.55)', color: '#fca5a5' }} onClick={() => { onMenu(false); onExit(); }}>
+                    Exit to Sign-In
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-          <p className="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a></p>
+          <p className="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>. People and animals: Microsoft Rocketbox (MIT).</p>
         </aside>
       )}
 
-      <TouchControls />
+      <TouchControls
+        place={place}
+        vice={state.gameMode === 'Vice City'}
+        free={state.gameMode === 'Free Ride'}
+      />
+      {layoutEditorOpen && <ControlsLayoutEditor start={place} onClose={() => setLayoutEditorOpen(false)} />}
+      {keybindsOpen && <ControlsGuideModal start={state.gameMode === 'Battle Arena' ? 'battle' : state.mounted ? (playerAct.driving ? 'car' : 'bike') : 'foot'} onClose={() => setKeybindsOpen(false)} />}
       {state.gameMode !== 'Battle Arena' && (
         <section className="place" style={{ pointerEvents: 'auto', cursor: 'pointer' }} onClick={() => setMapOpen(true)} title="Click to open interactive map & Live GPS">
-          <MiniMap roads={roads} x={state.playerX} z={state.playerZ} yaw={state.playerYaw} targetId={state.targetId} isVice={state.gameMode === 'Vice City'} />
+          {userSettings?.showRadar !== false && <MiniMap roads={roads} x={state.playerX} z={state.playerZ} yaw={state.playerYaw} targetId={state.targetId} isVice={state.gameMode === 'Vice City'} />}
           <div className="place-name">
             <b>{state.areaName}</b>
-            <span>{city.name} · Tap map for GPS</span>
+            <span>{VALLEY_CITIES.has(state.cityId) ? valleyCity(state.playerX, state.playerZ) : city.name} · Tap map for GPS</span>
           </div>
         </section>
       )}
@@ -912,8 +1081,8 @@ export function HUD({
           playerZ={state.playerZ}
           playerYaw={state.playerYaw}
           targetId={state.targetId}
+          free={state.gameMode === 'Free Ride'}
           onSelectTarget={onSelectTarget}
-          onSelectCity={onSelectCity}
           onClose={() => setMapOpen(false)}
         />
       )}
@@ -924,35 +1093,12 @@ export function HUD({
             <div className="caption"><b lang="ne">मन्दिर अगाडि यसरी चलाउने?</b><span>Riding like that in front of a temple?</span></div>
           )}
           {actions.length > 0 && (
-            <div className="prompt">{actions.map((m) => <span key={m[1]}><kbd>{m[1]}</kbd>{m[2]}</span>)}</div>
+            <div className="prompt">{actions.map((m) => <span key={m[1]} data-key={m[1].toLowerCase()}><kbd>{m[1]}</kbd>{m[2]}</span>)}</div>
           )}
+          <MouseHint />
           <div className="keys">
-            <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>{state.mounted ? 'Ride' : 'Walk'}</span>
-            <span><kbd>E</kbd>{state.mounted ? 'Get off' : 'Get on'}</span>
-            {state.mounted ? (
-              <>
-                <span><kbd>Shift</kbd>Full throttle</span>
-                <span><kbd>Space</kbd>Skid</span>
-                <span><kbd>Z</kbd><kbd>X</kbd>Signal</span>
-                <span><kbd>H</kbd>Horn</span>
-                <span><kbd>Tab</kbd>Mouse Look</span>
-                <span><kbd>U</kbd>Mouse Steer</span>
-                {state.gameMode === 'Vice City' && (
-                  <>
-                    <span><kbd>Q</kbd>Missions</span>
-                    <span><kbd>Y</kbd>Radio</span>
-                    <span><kbd>F</kbd>Buy</span>
-                    <span><kbd>LMB</kbd>Shoot</span>
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <span><kbd>Shift</kbd>Run</span>
-                <span><kbd>J</kbd>Punch</span>
-                <span><kbd>K</kbd>Kick</span>
-              </>
-            )}
+            {bindsFor(state.mounted ? (playerAct.driving ? 'car' : 'bike') : 'foot').filter((b) => b.hint).map((b) => <span key={b.does}>{b.keys.map((k) => <kbd key={k}>{k}</kbd>)}{b.does}</span>)}
+            {state.gameMode === 'Vice City' && <><span><kbd>L</kbd>Missions</span><span><kbd>LMB</kbd>Shoot</span></>}
           </div>
         </section>
       )}
