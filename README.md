@@ -34,6 +34,14 @@ Shop purchases open the website in the phone's browser. Google Play and the App 
 
 ## Many players
 
+### Rooms and squads
+
+ROOMS in the lobby lists every open room, with search by room, player, code or invite link, quick join, and a form for a room of your own. Private rooms are not listed and need the code or link (`/?room=CODE`).
+
+The host's START begins Team deathmatch, Arcade or online Classic for the whole room. In the Arena everyone shares one match: the same opponents, bots, score and clock, and people can join while it runs. Ranked is played alone. In the city, people of a room see each other when they are in the same city; the squad panel has room chat, "Go to" and "Call everyone here".
+
+`shared/arenaMatch.mjs` keeps the teams, score and time. One player's computer moves the bots, and another takes over if it leaves. Each computer reports its own hits, so the server limits obvious nonsense but this is not protection against cheating.
+
 One Node process runs every room by default. On a machine with several processor cores, `EMPIRE_WORKERS=auto npm start` (or a number instead of `auto`) spreads the rooms over that many processes; everybody in one room is always in the same process. In PowerShell: `$env:EMPIRE_WORKERS='auto'; npm start`. `server.mjs` needs the `shared/` folder next to it.
 
 With more than one process, players need the current build of the game, so run `npm run build` and have them reload.

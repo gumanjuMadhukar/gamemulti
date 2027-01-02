@@ -108,6 +108,7 @@ body:has(.panel, [role='dialog'], .imap-backdrop, .buy-backdrop, .mvp-board, .pu
 .touch .settings-modal > * { flex: none; } .touch .settings-body { flex: 1 1 auto !important; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
 .touch .settings-tabs { flex-wrap: nowrap; overflow-x: auto; margin-bottom: 8px; touch-action: pan-x; } .touch .settings-tabs button { flex: none; min-height: 38px; }
 .touch .settings-foot { margin-top: 8px; } .touch .settings-foot button { min-height: 42px; } .touch .buy-head { margin-bottom: 8px; }
+.touch .pl-squad header button, .touch .rooms-item button, .touch .rd-tools button, .touch .rd-actions button { min-height: 40px; } .touch .rooms-list { min-height: 120px; max-height: none; } .touch .rooms-filter { margin: 7px 0; }
 .touch .imap-card { width: calc(100vw - 20px - var(--sl) - var(--sr)); max-width: 900px; } .touch .imap-actions button { min-height: 36px; white-space: nowrap; }
 
 /* ---- Vice City ---- */
@@ -186,6 +187,7 @@ body:has(.panel, [role='dialog'], .imap-backdrop, .buy-backdrop, .mvp-board, .pu
   .touch .pl-bottom-left { left: auto; right: calc(10px + var(--sr)); top: calc(52px + var(--st)); bottom: calc(8px + var(--sb)); width: 318px; min-width: 0; padding: 9px; gap: 6px; } .touch .pl-maps { flex: 1; max-height: none; min-height: 50px; touch-action: pan-y; overscroll-behavior: contain; } .touch .pl-bottom-left > div:not([class]) { display: none; } .touch .pl-mode-row button, .touch .pl-size-row button { min-height: 34px; } .touch .pl-start { padding: 12px; min-height: 46px; }
   .touch .pl-right-strip { top: auto; right: calc(338px + var(--sr)); left: calc(162px + var(--sl)); bottom: calc(8px + var(--sb)); width: auto; min-width: 0; display: grid; grid-template-columns: repeat(4, 1fr); padding: 7px; gap: 5px; } .touch .pl-right-strip small, .touch .pl-right-strip button:nth-of-type(n + 6) { display: none; } .touch .pl-right-strip button { min-height: 38px; padding: 2px 4px; text-align: center; white-space: normal; font-size: 10px; line-height: 1.1; } .touch .pl-right-strip kbd { display: none; } .touch .pl-bot-toggle { grid-column: 1 / -1; margin: 0; min-height: 32px !important; }
   .touch .pl-showcase-tag { display: none; }
+  .touch .pl-squad { top: calc(52px + var(--st)); left: calc(162px + var(--sl)); right: calc(338px + var(--sr)); width: auto; transform: none; padding: 7px 9px; } .touch .pl-squad ul { margin-top: 6px; touch-action: pan-x; }
   .touch .rg-lobby h1 + p { display: none; } .touch .rg-lobby h2 { margin: 6px 0 4px; } .touch .rg-lobby label { margin-top: 8px; grid-template-columns: auto 1fr; align-items: center; } .touch .rg-choice button { padding: 7px 14px; } .touch .rg-choice { grid-template-columns: repeat(4, 1fr); }
 }
 
@@ -213,6 +215,7 @@ body:has(.panel, [role='dialog'], .imap-backdrop, .buy-backdrop, .mvp-board, .pu
   .touch .pl-topbar { height: auto; flex-wrap: wrap; padding: calc(8px + var(--st)) 10px 8px; } .touch .pl-currencies span:nth-child(3) { display: none; } .touch .pl-top-actions { width: 100%; overflow-x: auto; touch-action: pan-x; } .touch .pl-top-actions button { min-height: 36px; flex: none; } .touch .pl-top-actions button:nth-child(3) { display: none; }
   .touch .pl-left-rail { flex-direction: row; overflow-x: auto; padding: 0 10px; touch-action: pan-x; } .touch .pl-left-rail > button { flex: none; min-height: 46px; padding: 6px 11px; } .touch .pl-team-switch { flex: none; padding: 5px 8px; }
   .touch .pl-right-strip { margin: auto 10px 0; display: grid; grid-template-columns: repeat(4, 1fr); } .touch .pl-right-strip small, .touch .pl-right-strip kbd, .touch .pl-right-strip button:nth-of-type(n + 6) { display: none; } .touch .pl-right-strip button { min-height: 42px; text-align: center; white-space: normal; font-size: 11px; } .touch .pl-bot-toggle { grid-column: 1 / -1; }
+  .touch .pl-squad { transform: none; margin: 0 10px; } .touch .pl-squad ul { touch-action: pan-x; }
   .touch .pl-bottom-left { margin: 0 10px; } .touch .pl-showcase-tag { display: none; } .touch .pl-mode-row button, .touch .pl-size-row button { min-height: 38px; }
   .tp-tools { top: 34%; } .tp-tools.low { top: 8px; bottom: auto; }
 }

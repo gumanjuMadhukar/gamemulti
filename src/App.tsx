@@ -8,7 +8,8 @@ import { soundEngine } from './audio/soundEngine';
 import { BATTLE_MAP_THEMES, arenaSpawn, ARENA_LIMIT, BattleMapId } from './data/battleMaps';
 import { CityId, NEPAL_CITIES } from './data/cities';
 import { clearMapPin, FUEL_PRICE, LANDMARKS } from './data/kathmandu';
-import { ChatMessage, JoinOptions, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
+import { arenaNet, dropMatch, hearArena, sayArena, takeMatch } from './net/arenaNet';
+import { ChatMessage, JoinOptions, MatchState, Plan, MultiplayerClient, playProximityChime, RemotePlayer, RoomInfo, VOICE_RANGE } from './net/multiplayer';
 import { Atmosphere } from './scene/Atmosphere';
 import { MissionObjects, Waypoint } from './scene/MissionObjects';
 import { ArenaShooter } from './scene/ArenaShooter';
@@ -47,7 +48,7 @@ import { TalkPanel } from './components/TalkPanel';
 import { RoyaleScene } from './royale/RoyaleScene';
 import { RoyaleHud } from './royale/RoyaleHud';
 import { RoyaleLobby } from './royale/RoyaleLobby';
-import { game as royale, toLobby as leaveRoyale, watch as watchRoyale } from './royale/session';
+import { game as royale, play as playRoyale, toLobby as leaveRoyale, watch as watchRoyale } from './royale/session';
 import { playerAct } from './utils/playerAct';
 import { teleportTo, travel } from './utils/travel';
 import { TravelVeil } from './components/TravelVeil';
@@ -61,12 +62,13 @@ import { HUD } from './components/HUD';
 import { GaragePanel, GarageUpgrades } from './components/GaragePanel';
 import { LoginOverlay } from './components/LoginOverlay';
 import { RoomPanel } from './components/RoomPanel';
+import { RoomBrowser } from './components/RoomBrowser';
 import { contextOptions, initialQuality, QUALITY, QualityLevel, saveAa, saveQuality } from './utils/quality';
 import { TANK_LITRES } from './utils/bikeSim';
 import { ride, agents } from './utils/rideState';
 import { cityVehicleSpawns, drive, parkedBikeState, setParkedCars } from './utils/driveState';
 import { clearJoinedSession, loadProgress, loadSession, saveProgress, saveSession } from './utils/storage';
-import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, PlayerProfile, PostMatchSummary, RoadSeg, TimeMode, WeatherMode } from './types';
+import { BuildingFootprint, CameraMode, Collectible, GameMode, HomeState, HudState, LandmarkPin, MatchMode, PlayerProfile, PostMatchSummary, RoadSeg, TeamSize, TimeMode, WeatherMode } from './types';
 
 const TIME_ORDER: TimeMode[] = ['morning', 'golden', 'dusk', 'night', 'vice'];
 const WEATHER_ORDER: WeatherMode[] = ['clear', 'rain', 'mist'];
@@ -128,6 +130,10 @@ function citySpawnFor(cityId: CityId) {
   if (cityId === 'bhaktapur') return { x: 12070, z: 3688, yaw: -0.25 };
   return { x: 0, z: 8, yaw: 0 };
 }
+
+const MODES: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena', 'Classic Battle', 'Vice City', 'Helicopter'];
+/** Something the host started while this player is busy with something else */
+interface Offer { text: string; yes: string; go: () => void }
 
 const royalePhase = () => `${royale.phase}:${royale.me}:${royale.plane.x0}`;
 
@@ -262,6 +268,15 @@ export default function App() {
   ));
   const [myId, setMyId] = useState<string | null>(resumeSession ? 'local' : null);
   const [roomOpen, setRoomOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [offer, setOffer] = useState<Offer | null>(null);
+  /** Counts arrivals in a room, reconnects included, after which the server has to be told again where the player is */
+  const [seated, setSeated] = useState(0);
+  const [matchKey, setMatchKey] = useState('');
+  const onSquadRef = useRef<(msg: Record<string, any>) => void>(() => {});
+  const onSeatedRef = useRef<(room: RoomInfo) => void>(() => {});
+  const ownRoomRef = useRef<(why: string) => void>(() => {});
+  const joinedRef = useRef(joined);
   const [lobbyError, setLobbyError] = useState('');
   const [remotePlayers, setRemotePlayers] = useState<Map<string, RemotePlayer>>(new Map());
   const [chatLog, setChatLog] = useState<ChatMessage[]>([]);
@@ -431,7 +446,8 @@ export default function App() {
       hudPosRef.current.x = t.playerX;
       hudPosRef.current.z = t.playerZ;
       hudPosRef.current.yaw = t.playerYaw;
-      mpRef.current?.sendMove(t.playerX, t.floorY + 0.72, t.playerZ, t.playerYaw, t.speedKmh / 3.6, t.mounted);
+      // In a shared match the arena reports positions itself, more often and with the aim
+      if (!arenaNet.on) mpRef.current?.sendMove(t.playerX, t.floorY + 0.72, t.playerZ, t.playerYaw, t.speedKmh / 3.6, t.mounted);
 
       // Redrawing the page stops a phone's game for a moment, so there it happens less often. Races need every position.
       const ui = lastUi.current, now = performance.now();
@@ -505,26 +521,30 @@ export default function App() {
       setLobbyError('');
       setRiderColor(opts.color);
       if (opts.team) setArenaTeam(opts.team);
-      if (opts.city && opts.city in NEPAL_CITIES) {
-        const nextCity = opts.city as CityId;
-        setHud((p) => ({ ...p, cityId: nextCity, areaName: NEPAL_CITIES[nextCity].subtitle }));
-      }
-      const allowedModes: GameMode[] = ['Free Ride', 'Checkpoint Race', 'Collect & Earn', 'Battle Arena', 'Classic Battle', 'Vice City', 'Helicopter'];
-      if (opts.mode && allowedModes.includes(opts.mode as GameMode)) {
-        const picked = opts.mode as GameMode;
-        setHud((p) => ({
-          ...p,
-          gameMode: picked,
-          timeMode: picked === 'Vice City' ? 'vice' : picked === 'Battle Arena' ? 'morning' : p.timeMode,
-          raceTimer: 0,
-          checkpointIdx: 0
-        }));
-        setArenaStarted(false);
-        if (picked === 'Vice City') {
-          radioEngine.setStation('vice86');
-          viceState.radioStation = 'vice86';
+      dropMatch();
+      setOffer(null);
+      setChatLog([]);
+      const settle = (mode?: string, city?: string) => {
+        if (city && city in NEPAL_CITIES) {
+          const nextCity = city as CityId;
+          setHud((p) => ({ ...p, cityId: nextCity, areaName: NEPAL_CITIES[nextCity].subtitle }));
         }
-      }
+        if (mode && MODES.includes(mode as GameMode)) {
+          const picked = mode as GameMode;
+          setHud((p) => ({
+            ...p,
+            gameMode: picked,
+            timeMode: picked === 'Vice City' ? 'vice' : picked === 'Battle Arena' ? 'morning' : p.timeMode,
+            raceTimer: 0,
+            checkpointIdx: 0
+          }));
+          setArenaStarted(false);
+          if (picked === 'Vice City') {
+            radioEngine.setStation('vice86');
+            viceState.radioStation = 'vice86';
+          }
+        }
+      };
       mpRef.current?.disconnect();
       const client = new MultiplayerClient(
         (map) => setRemotePlayers(map),
@@ -536,44 +556,56 @@ export default function App() {
         (msg) => {
           const me = hudPosRef.current;
           const dist = Math.round(Math.hypot(msg.x - me.x, msg.z - me.z));
-          if (dist > VOICE_RANGE && msg.id !== client.myId) return;
-          const clarity = dist <= 10 ? 1 : Math.max(0.25, 1 - (dist - 10) / (VOICE_RANGE - 10));
-          if (msg.id !== client.myId) {
+          if (!msg.room && dist > VOICE_RANGE && msg.id !== client.myId) return;
+          const clarity = msg.room || dist <= 10 ? 1 : Math.max(0.25, 1 - (dist - 10) / (VOICE_RANGE - 10));
+          if (msg.room && msg.id !== client.myId) soundEngine.chime(700);
+          else if (msg.id !== client.myId) {
             playProximityChime(msg.x, msg.z, me.x, me.z, me.yaw, me.soundOn);
             voiceChatEngine.enabled = me.soundOn;
             voiceChatEngine.speak(msg.text, msg.name, dist, VOICE_RANGE);
           }
           setChatLog((prev) => [
-            ...prev.slice(-7),
-            { id: `${msg.ts}-${msg.id}`, senderId: msg.id, name: msg.name, text: msg.text, dist, clarity, ts: msg.ts }
+            ...prev.slice(-19),
+            { id: `${msg.ts}-${msg.id}`, senderId: msg.id, name: msg.name, text: msg.text, dist: msg.room ? 0 : dist, clarity, ts: msg.ts, room: !!msg.room }
           ]);
         },
-        (connected) => setMpOnline(connected),
+        (connected) => {
+          setMpOnline(connected);
+          // A match that loses its connection goes on here with bots, and returns to the others when the line is back
+          if (!connected && arenaNet.on) { arenaNet.on = arenaNet.runner = false; if (!arenaNet.over) showToast('Connection lost. Bots play on until it is back.'); }
+        },
         (errorMsg) => {
           setLobbyError(errorMsg);
-          if (/Solo Mode/i.test(errorMsg)) {
-            setJoined(true);
-            setRoomInfo({
-              code: opts.code || 'SOLO',
-              name: opts.roomName || 'Nepal Solo',
-              mode: opts.mode || 'Free Ride',
-              maxPlayers: 1,
-              hostId: 'local',
-              count: 1,
-              players: [{ id: 'local', name: opts.name, color: opts.color, x: 0, y: 0.72, z: 8, yaw: 0, speed: 0, mounted: true }]
-            });
-            setMyId('local');
-            showToast('Solo Mode active — progress auto-saved locally');
-          }
+          if (!/Solo Mode/i.test(errorMsg)) { showToast(errorMsg); return; }
+          if (!joinedRef.current || !opts.follow) settle(opts.mode, opts.city);
+          setJoined(true);
+          setRoomInfo({
+            code: opts.code || 'SOLO',
+            name: opts.roomName || 'Nepal Solo',
+            mode: opts.mode || 'Free Ride',
+            maxPlayers: 1,
+            hostId: 'local',
+            count: 1,
+            players: [{ id: 'local', name: opts.name, color: opts.color, x: 0, y: 0.72, z: 8, yaw: 0, speed: 0, mounted: true }]
+          });
+          setMyId('local');
+          showToast('Solo Mode active — progress auto-saved locally');
         },
         (reason) => {
-          setJoined(false);
-          setRoomOpen(false);
-          setRoomInfo(null);
-          setRemotePlayers(new Map());
-          setLobbyError(reason);
+          ownRoomRef.current(reason);
         }
       );
+      client.onSquad = (msg) => onSquadRef.current(msg);
+      client.onRefused = (why) => {
+        if (joinedRef.current) ownRoomRef.current(why);
+        else { client.disconnect(); setLobbyError(why); }
+      };
+      client.onSeated = (room, first) => {
+        // Whoever follows a friend's link wants to be where the friend is
+        if (first) settle(...(opts.follow && room.players.length > 1 && MODES.includes(room.mode as GameMode) ? [room.mode, room.city] as const : [opts.mode, opts.city] as const));
+        setSeated((n) => n + 1);
+        onSeatedRef.current(room);
+      };
 
       client.onVoice = (msg) => {
         const me = hudPosRef.current;
@@ -595,7 +627,7 @@ export default function App() {
 
       client.onAction = (msg) => {
         const me = hudPosRef.current;
-        if (Math.hypot(msg.x - me.x, msg.z - me.z) < 3.5) {
+        if (hudRef.current.gameMode !== 'Battle Arena' && Math.hypot(msg.x - me.x, msg.z - me.z) < 3.5) {
           setHud((p) => {
             const dmg = msg.kind === 'kick' ? 18 : 12;
             return { ...p, hp: Math.max(0, p.hp - dmg), toast: `${msg.name} hit you with a ${msg.kind}! (-${dmg} HP)` };
@@ -618,6 +650,9 @@ export default function App() {
 
   const handleLeaveRoom = useCallback(() => {
     clearJoinedSession();
+    dropMatch();
+    setOffer(null);
+    setBrowserOpen(false);
     mpRef.current?.disconnect();
     mpRef.current = null;
     setJoined(false);
@@ -631,7 +666,8 @@ export default function App() {
   }, []);
 
   const handleSendChat = useCallback((text: string) => {
-    mpRef.current?.sendChat(text);
+    // In a match the squad hears each other wherever they are
+    mpRef.current?.sendChat(text, hudRef.current.gameMode === 'Battle Arena');
   }, []);
 
   const handleAttack = useCallback((kind: 'punch' | 'kick') => {
@@ -1031,11 +1067,23 @@ export default function App() {
   const lastCityJoinRef = useRef({ cityId: hud.cityId, joined });
   const cityReturn = useRef<{ x: number; z: number; yaw: number } | null>(null);
   const cameFromArena = useRef(false);
+  /** Where to appear after changing city or mode to be with someone */
+  const meetAt = useRef<{ x: number; z: number; yaw: number } | null>(null);
   if (inArenaMode && arenaStarted) cameFromArena.current = true;
   useEffect(() => {
     const prev = lastCityJoinRef.current;
     lastCityJoinRef.current = { cityId: hud.cityId, joined };
     if (!joined || inArenaMode || inClassic) return;
+    const meet = meetAt.current;
+    if (meet) {
+      meetAt.current = cityReturn.current = null;
+      cameFromArena.current = false;
+      ride.spawn = citySpawnFor(hud.cityId);
+      if (prev.cityId !== hud.cityId) setParkedCars(cityVehicleSpawns(hud.cityId).cars, agents);
+      Object.assign(ride, { ...meet, mounted: false });
+      window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...meet, onFoot: true } }));
+      return;
+    }
     // Back from the arena: return to where the player left the city
     const back = cityReturn.current;
     if (back || cameFromArena.current) {
@@ -1055,6 +1103,139 @@ export default function App() {
     setParkedCars(fleet.cars, agents);
     window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...spawn, onFoot: true, parkBike: fleet.bike } }));
   }, [hud.cityId, joined, inArenaMode, inClassic]);
+
+  const isStaff = profile.role === 'admin' || profile.role === 'moderator';
+
+  // ---- Rooms, squads and shared matches
+  joinedRef.current = joined;
+  const inMatch = inArenaMode && arenaStarted;
+  const place = inArenaMode ? (arenaStarted ? (arenaNet.on ? 'arena:match' : 'arena:alone') : 'lobby') : inClassic ? 'classic' : hud.gameMode === 'Helicopter' ? 'sky' : valleyMap ? 'valley' : hud.cityId;
+  useEffect(() => {
+    if (joined && mpOnline) mpRef.current?.say({ type: 'place', place, mode: hud.gameMode, city: hud.cityId });
+  }, [joined, mpOnline, seated, place, hud.gameMode, hud.cityId]);
+  useEffect(() => {
+    if (inMatch || !arenaNet.on) return;
+    mpRef.current?.say({ type: 'quit_match' });
+    dropMatch();
+  }, [inMatch]);
+  const myName = profile.username || roomInfo?.players.find((p) => p.id === myId)?.name || 'Operator';
+  const enterRoom = (to: { code?: string; roomName?: string; maxPlayers?: number; open?: boolean }) => {
+    setBrowserOpen(false);
+    setRoomOpen(false);
+    if (inMatch) { setArenaStarted(false); setPostMatch(null); }
+    handleJoin({
+      action: to.code ? 'join' : 'create', follow: !!to.code, name: myName, color: riderColor, team: arenaTeam, maxPlayers: 12, roomName: `${myName}'s Squad`, ...to,
+      // A new room keeps what is on the screen; only the match ends
+      mode: to.code ? hud.gameMode : undefined, city: to.code ? hud.cityId : undefined
+    });
+  };
+  ownRoomRef.current = (why) => {
+    setAnnouncement(why);
+    window.setTimeout(() => setAnnouncement((cur) => (cur === why ? '' : cur)), 8000);
+    enterRoom({});
+  };
+  const launchArena = ({ matchMode, teamSize, mapId, team: side, match }: { matchMode: MatchMode; teamSize: TeamSize; mapId: string; team?: 'alpha' | 'bravo'; match?: MatchState }) => {
+    const release = ops.releases.find((r) => r.id === releaseIdFor('Battle Arena', matchMode));
+    if (closed(release) && !isStaff) {
+      showToast(release!.banner_message || `${release!.label} is closed right now.`);
+      setAnnouncement(release!.banner_message || `${release!.label} is closed right now. Please pick another mode.`);
+      window.setTimeout(() => setAnnouncement(''), 6000);
+      if (match) { mpRef.current?.say({ type: 'quit_match' }); dropMatch(); }
+      return;
+    }
+    const safeMapId = (mapId in BATTLE_MAP_THEMES ? mapId : 'bhaktapur') as BattleMapId;
+    // 4v4 TDM always uses balanced Alpha vs Bravo teams; Classic/Ranked Solo keeps all bots hostile!
+    const nextTeam: TeamId = side ?? (matchMode === 'tdm'
+      ? (arenaTeam === 'bravo' ? 'bravo' : 'alpha')
+      : teamSize === 'solo'
+        ? 'solo'
+        : arenaTeam === 'solo'
+          ? 'alpha'
+          : arenaTeam);
+    setArenaTeam(nextTeam);
+    arenaState.team = nextTeam;
+    arenaState.activeMapId = safeMapId;
+    arenaState.spawnProtectUntil = performance.now() / 1000 + 3.5;
+    arenaState.damageFlashAt = -10;
+    arenaState.flashBlindSec = 0;
+    if (match) arenaState.botsEnabled = match.bots;
+    setActiveMapId(safeMapId);
+    setMatchKey(match?.id ?? '');
+    gameModeManager.configure(matchMode, teamSize, safeMapId);
+    arenaState.fpv = false;
+    arenaState.aimPitch = 0;
+    setPostMatch(null);
+    setOffer(null);
+    for (const close of [setRoomOpen, setBrowserOpen, setMenuOpen, setGarageOpen, setSettingsOpen, setStoreOpen, setMissionBoardOpen]) close(false);
+    // The player only exists once the match has started, so the place is set directly rather than announced
+    if (!inMatch && Math.hypot(ride.x, ride.z) > 0) cityReturn.current = cityReturn.current ?? { x: ride.x, z: ride.z, yaw: ride.yaw };
+    const at = arenaSpawn(safeMapId, nextTeam);
+    Object.assign(ride, { ...at, mounted: false, spawn: at });
+    if (!inArenaMode) handleSelectMode('Battle Arena');
+    setHud((p) => ({ ...p, hp: 100 }));
+    setArenaStarted(true);
+    window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...at, onFoot: true } }));
+  };
+  const enterMatch = () => { setOffer(null); mpRef.current?.say({ type: 'enter_match' }); };
+  const playClassic = (plan: Plan) => {
+    setOffer(null);
+    if (!inClassic) { if (inMatch) setArenaStarted(false); handleSelectMode('Classic Battle'); }
+    playRoyale({ name: myName, size: plan.size, level: plan.level, online: true, party: roomInfo?.code ?? '' });
+  };
+  /** To where someone of the room is, in whichever city or mode that may be */
+  const goTo = (to: { place?: string; mode?: string; city?: string; x: number; z: number; name: string }) => {
+    setOffer(null);
+    setRoomOpen(false);
+    if (to.place === 'lobby') { if (!inArenaMode) handleSelectMode('Battle Arena'); return; }
+    const mode = (MODES.includes(to.mode as GameMode) && !['Battle Arena', 'Classic Battle', 'Helicopter'].includes(to.mode!) ? to.mode : ['Battle Arena', 'Classic Battle', 'Helicopter'].includes(hud.gameMode) ? 'Free Ride' : hud.gameMode) as GameMode;
+    const city = (to.place === 'valley' ? (to.city && VALLEY_CITIES.has(to.city as CityId) ? to.city : valleyMap ? hud.cityId : 'kathmandu') : to.place) as CityId;
+    if (!(city in NEPAL_CITIES)) return;
+    // Next to them, not inside them
+    const a = Math.random() * 6.28, x = to.x + Math.sin(a) * 2.5, z = to.z + Math.cos(a) * 2.5;
+    if (place === to.place) {
+      if (mode !== hud.gameMode) handleSelectMode(mode);
+      // First to the street nearby, so the houses are there, then right next to them: where they stand there is room
+      teleportTo(x, z, to.name, roadsRef.current, valleyMap).then((done) => {
+        if (done) window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: to.x + Math.sin(a) * 1.3, z: to.z + Math.cos(a) * 1.3, yaw: a } }));
+      });
+      return;
+    }
+    meetAt.current = { x, z, yaw: 0 };
+    if (inClassic) leaveRoyale();
+    if (city !== hud.cityId) handleSelectCity(city);
+    if (mode !== hud.gameMode) handleSelectMode(mode);
+  };
+  onSquadRef.current = (msg) => {
+    if (hearArena(msg)) return;
+    if (msg.type === 'match') {
+      const m = msg.match as MatchState, same = inMatch && arenaNet.id === m.id && matchKey === m.id, client = mpRef.current!;
+      takeMatch(m, client.myId!, client);
+      arenaNet.team = msg.team;
+      arenaNet.slot = msg.slot;
+      if (same) showToast('Back in the match');
+      else launchArena({ matchMode: m.mode, teamSize: m.size, mapId: m.map, team: msg.team, match: m });
+    } else if (msg.type === 'go') {
+      const plan = msg.plan as Plan, classic = plan.mode === 'classic';
+      const free = (inArenaMode && (!arenaStarted || !!arenaState.result)) || (inClassic && !classicOn);
+      const go = () => (classic ? playClassic(plan) : enterMatch());
+      if (free) go();
+      else setOffer({ text: classic ? 'Your squad starts Classic' : 'Your squad starts a match', yes: 'Join', go });
+    } else if (msg.type === 'gather') {
+      setOffer({ text: `${msg.name} calls everyone together`, yes: 'Go there', go: () => goTo({ ...(msg as { x: number; z: number; name: string }), name: `${msg.name}` }) });
+    }
+  };
+  onSeatedRef.current = (room) => {
+    // After a lost connection or a reload, back into the match that is still running
+    if (inMatch && room.match && !arenaState.result && !['classic', 'ranked'].includes(gameModeManager.matchMode)) mpRef.current?.say({ type: 'enter_match' });
+  };
+  useEffect(() => {
+    if (!offer) return;
+    const t = window.setTimeout(() => setOffer((cur) => (cur === offer ? null : cur)), 25000);
+    return () => window.clearTimeout(t);
+  }, [offer]);
+  const isRoomHost = mpOnline && !!roomInfo && roomInfo.hostId === myId;
+  const joinableMatch = mpOnline && !!roomInfo?.match && !(inMatch && arenaNet.on);
+  const neighbours = useMemo(() => new Map([...remotePlayers].filter(([, p]) => !p.place || p.place === place)), [remotePlayers, place]);
 
   // Persist current page/mode/position/parked vehicles so refreshing returns straight to the exact same screen!
   const persistSession = useCallback(() => {
@@ -1116,7 +1297,6 @@ export default function App() {
       window.clearInterval(id);
     };
   }, [joined, persistSession]);
-  const isStaff = profile.role === 'admin' || profile.role === 'moderator';
   useHeartbeat(!joined ? 'Sign-in' : inArenaMode && !arenaStarted ? 'Lobby' : hud.gameMode, quality, joined && (!inArenaMode || arenaStarted), currentFps);
 
   // Coming back from eSewa, Khalti or Stripe
@@ -1263,10 +1443,10 @@ export default function App() {
             onToast={showToast}
           />
           )}
-          {!inClassic && <RemotePlayers players={remotePlayers} localX={hud.playerX} localZ={hud.playerZ} />}
+          {!inClassic && !inArenaMode && <RemotePlayers players={neighbours} localX={hud.playerX} localZ={hud.playerZ} />}
           {hud.gameMode === 'Battle Arena' && arenaStarted && (
             <ArenaShooter
-              key={activeMapId}
+              key={`${activeMapId}:${matchKey}`}
               mapId={activeMapId}
               team={arenaTeam}
               remotePlayers={remotePlayers}
@@ -1283,7 +1463,6 @@ export default function App() {
                   };
                 });
               }}
-              onRemoteHit={(_targetId, kind) => mpRef.current?.sendAction(kind)}
               onPickup={(label) => {
                 setHud((p) => ({ ...p, hp: Math.min(100, p.hp + 25), armor: arenaState.armor, toast: label }));
               }}
@@ -1339,8 +1518,9 @@ export default function App() {
                     arenaState.respawnLeftSec = 2.5;
                     arenaState.damageFlashAt = -10;
                     arenaState.flashBlindSec = 0;
-                    if (arenaTeam === 'alpha') arenaState.bravoScore += 1;
-                    if (arenaTeam === 'bravo') arenaState.alphaScore += 1;
+                    if (arenaNet.on) sayArena({ type: 'died', ...arenaNet.lastHurt });
+                    else if (arenaTeam === 'alpha') arenaState.bravoScore += 1;
+                    else if (arenaTeam === 'bravo') arenaState.alphaScore += 1;
                     return { ...p, hp: 100, toast: `Eliminated by ${attacker}! Respawning in 2.5s...` };
                   }
                   return { ...p, hp: nextHp };
@@ -1420,12 +1600,19 @@ export default function App() {
         <ArenaLobby
           profile={profile}
           playerName={profile.username || roomInfo?.players.find((p) => p.id === myId)?.name || 'Operator'}
-          roomCode={roomInfo?.code || 'SOLO'}
+          room={roomInfo}
+          myId={myId}
           mpOnline={mpOnline}
           team={arenaTeam}
-          remotePlayers={remotePlayers}
+          onOpenRooms={() => setBrowserOpen(true)}
+          onSquadStart={(plan, now) => mpRef.current?.say({ type: 'start', plan, now })}
+          onStopStart={() => mpRef.current?.say({ type: 'stop_start' })}
+          onReady={(on) => mpRef.current?.say({ type: 'ready', on })}
+          onPlan={(plan) => mpRef.current?.say({ type: 'room_setup', plan })}
+          onEnterMatch={enterMatch}
           onPickTeam={(t) => {
             setArenaTeam(t);
+            mpRef.current?.say({ type: 'team', team: t });
             setRiderColor(t === 'alpha' ? '#5e2c2a' : t === 'bravo' ? '#2c3e54' : '#46523c');
           }}
           onOpenLoadout={() => setGarageOpen(true)}
@@ -1435,47 +1622,13 @@ export default function App() {
           onOpenStore={() => setStoreOpen(true)}
           onOpenAdmin={isStaff ? () => window.open('/admin', '_blank', 'noopener') : undefined}
           onLaunchCityMode={(m) => handleSelectMode(m)}
-          onStart={({ matchMode, teamSize, mapId }) => {
-            const release = ops.releases.find((r) => r.id === releaseIdFor('Battle Arena', matchMode));
-            if (closed(release) && !isStaff) {
-              showToast(release!.banner_message || `${release!.label} is closed right now.`);
-              setAnnouncement(release!.banner_message || `${release!.label} is closed right now. Please pick another mode.`);
-              window.setTimeout(() => setAnnouncement(''), 6000);
-              return;
-            }
-            const safeMapId = (mapId in BATTLE_MAP_THEMES ? mapId : 'bhaktapur') as BattleMapId;
-            // 4v4 TDM always uses balanced Alpha vs Bravo teams; Classic/Ranked Solo keeps all bots hostile!
-            const nextTeam: TeamId = matchMode === 'tdm'
-              ? (arenaTeam === 'bravo' ? 'bravo' : 'alpha')
-              : teamSize === 'solo'
-                ? 'solo'
-                : arenaTeam === 'solo'
-                  ? 'alpha'
-                  : arenaTeam;
-            setArenaTeam(nextTeam);
-            arenaState.team = nextTeam;
-            arenaState.activeMapId = safeMapId;
-            arenaState.spawnProtectUntil = performance.now() / 1000 + 3.5;
-            arenaState.damageFlashAt = -10;
-            arenaState.flashBlindSec = 0;
-            setActiveMapId(safeMapId);
-            gameModeManager.configure(matchMode, teamSize, safeMapId);
-            arenaState.fpv = false;
-            arenaState.aimPitch = 0;
-            setPostMatch(null);
-            // The player only exists once the match has started, so the place is set directly rather than announced
-            if (Math.hypot(ride.x, ride.z) > 0) cityReturn.current = cityReturn.current ?? { x: ride.x, z: ride.z, yaw: ride.yaw };
-            const at = arenaSpawn(safeMapId, nextTeam);
-            Object.assign(ride, { ...at, mounted: false, spawn: at });
-            setArenaStarted(true);
-            window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...at, onFoot: true } }));
-          }}
+          onStart={launchArena}
           onExit={() => handleSelectMode('Free Ride')}
         />
       ) : inClassic ? (
         classicOn
           ? <RoyaleHud onLeave={() => {}} />
-          : <RoyaleLobby name={profile.username} party={roomInfo?.code || ''} onExit={() => { leaveRoyale(); cameFromArena.current = true; handleSelectMode('Free Ride'); }} />
+          : <RoyaleLobby name={profile.username} party={roomInfo?.code || ''} squad={roomInfo?.count} onSquad={isRoomHost && roomInfo!.count > 1 ? (size, level) => mpRef.current?.say({ type: 'start', plan: { mode: 'classic', size, level } }) : undefined} onExit={() => { leaveRoyale(); cameFromArena.current = true; handleSelectMode('Free Ride'); }} />
       ) : (
         <>
           <HUD
@@ -1485,7 +1638,7 @@ export default function App() {
             mpOnline={mpOnline}
             onlineCount={roomInfo?.count ?? remotePlayers.size + (mpOnline ? 1 : 0)}
             roomCode={roomInfo?.code || ''}
-            chatLog={chatLog}
+            chatLog={chatLog.slice(-8)}
             quality={quality}
             menuOpen={menuOpen}
             userSettings={settings}
@@ -1700,14 +1853,41 @@ export default function App() {
         <RoomPanel
           room={roomInfo}
           myId={myId}
+          online={mpOnline}
+          place={place}
+          players={remotePlayers}
+          chat={chatLog.filter((m) => m.room)}
+          onRooms={() => { setRoomOpen(false); setBrowserOpen(true); }}
+          onOpen={(open) => mpRef.current?.say({ type: 'room_setup', open })}
+          onReady={(on) => mpRef.current?.say({ type: 'ready', on })}
+          onSay={(text) => mpRef.current?.sendChat(text, true)}
+          onGoTo={(p) => goTo({ place: p.place, x: p.x, z: p.z, name: p.name })}
+          onGather={() => { mpRef.current?.say({ type: 'gather', mode: hud.gameMode, city: hud.cityId }); showToast('Everyone in the room was asked to come'); }}
+          onJoinMatch={joinableMatch ? enterMatch : undefined}
           localX={hud.playerX}
           localZ={hud.playerZ}
           onClose={() => setRoomOpen(false)}
           onKick={(id) => mpRef.current?.kickPlayer(id)}
           onPromote={(id) => mpRef.current?.promoteHost(id)}
           onToggleMute={(id) => mpRef.current?.toggleMute(id)}
-          onLeave={handleLeaveRoom}
+          onLeave={() => enterRoom({})}
         />
+      )}
+      {bootDone && joined && browserOpen && (
+        <RoomBrowser
+          here={mpOnline ? roomInfo?.code ?? '' : ''}
+          name={myName}
+          onJoin={(code) => enterRoom({ code })}
+          onCreate={(r) => enterRoom({ roomName: r.name, maxPlayers: r.maxPlayers, open: r.open })}
+          onClose={() => setBrowserOpen(false)}
+        />
+      )}
+      {bootDone && joined && offer && (
+        <div className="squad-offer" role="alertdialog" aria-label={offer.text}>
+          <b>{offer.text}</b>
+          <button type="button" className="yes" onClick={offer.go}>{offer.yes}</button>
+          <button type="button" onClick={() => setOffer(null)}>Not now</button>
+        </div>
       )}
     </>
   );

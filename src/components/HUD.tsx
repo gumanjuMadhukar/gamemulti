@@ -435,7 +435,7 @@ export function HUD({
   const dmgFlash = state.gameMode === 'Battle Arena' && nowSec - arenaState.damageFlashAt < 0.35;
   const activeWeapon = ARENA_WEAPONS[arenaState.weaponIdx];
   const sniperScoped = state.gameMode === 'Battle Arena' && arenaState.ads && activeWeapon.id === 'sniper';
-  const showScoreboard = state.gameMode === 'Battle Arena' && (arenaState.scoreboardOpen || arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore);
+  const showScoreboard = state.gameMode === 'Battle Arena' && (arenaState.scoreboardOpen || !!arenaState.result || arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore);
   const spreadPx = state.gameMode === 'Battle Arena' ? (arenaState.ads ? 3 : (arenaState.crouching ? 6 : 10) + arenaState.spreadBloom * 220) : 10;
   const viceBanner = state.gameMode === 'Vice City' && viceState.banner && nowSec - viceState.banner.ts < 3.6 ? viceState.banner : null;
   const target = LANDMARKS.find((l) => l.id === state.targetId) || LANDMARKS[1];
@@ -651,7 +651,7 @@ export function HUD({
             <div className="respawn-overlay" style={{ pointerEvents: 'auto', zIndex: 270 }}>
               <div className="mvp-board">
                 <span className="cs-badge">{postMatch.syncedToCloud ? 'SYNCED TO MYSQL CLOUD' : 'SAVED LOCALLY (GUEST)'}</span>
-                <h2>{postMatch.placement === 1 ? 'WINNER CHICKEN DINNER!' : `MATCH COMPLETE · #${postMatch.placement}/${postMatch.totalPlayers}`}</h2>
+                <h2>{gameModeManager.matchMode === 'tdm' || gameModeManager.matchMode === 'arcade' ? (arenaState.result === 'draw' ? 'DRAW' : postMatch.placement === 1 ? 'VICTORY!' : 'DEFEAT') : postMatch.placement === 1 ? 'WINNER CHICKEN DINNER!' : `MATCH COMPLETE · #${postMatch.placement}/${postMatch.totalPlayers}`}</h2>
                 <div className="pm-grid">
                   <div><small>KILLS</small><b>{postMatch.kills}</b></div>
                   <div><small>HEADSHOTS</small><b>{postMatch.headshots}</b></div>
@@ -676,9 +676,9 @@ export function HUD({
             <div className="respawn-overlay" style={{ pointerEvents: 'auto' }}>
               <div className="mvp-board">
                 <h2>
-                  {arenaState.alphaScore >= arenaState.targetScore
+                  {arenaState.result === 'draw' ? 'DRAW' : arenaState.result === 'alpha' || arenaState.alphaScore >= arenaState.targetScore
                     ? 'ALPHA SQUAD VICTORY!'
-                    : arenaState.bravoScore >= arenaState.targetScore
+                    : arenaState.result === 'bravo' || arenaState.bravoScore >= arenaState.targetScore
                       ? 'BRAVO SQUAD VICTORY!'
                       : 'MATCH SCOREBOARD'}
                 </h2>
@@ -699,7 +699,7 @@ export function HUD({
                     ))}
                   </tbody>
                 </table>
-                {(arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) && (
+                {(!!arenaState.result || arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) && (
                   <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14 }}>
                     <button type="button" className="tdm-start" onClick={() => onArenaRematch?.()}>Play Again</button>
                     <button type="button" className="tdm-exit" onClick={() => onSelectMode('Free Ride')}>Back to City</button>
@@ -1108,7 +1108,7 @@ export function HUD({
           <div className="chat">
             <div className="chat-log" aria-live="polite">
               {chatLog.map((m) => (
-                <p key={m.id} style={{ opacity: m.clarity }}><b>{m.name}</b> <small>{m.dist > 0 ? `${m.dist} m` : 'you'}</small> {m.text}</p>
+                <p key={m.id} style={{ opacity: m.clarity }}><b>{m.name}</b> <small>{m.room ? 'to the room' : m.dist > 0 ? `${m.dist} m` : 'you'}</small> {m.text}</p>
               ))}
             </div>
             <form onSubmit={(e) => {

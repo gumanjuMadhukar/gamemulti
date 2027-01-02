@@ -1,5 +1,6 @@
 import { AppServer } from './AppServer';
-import { IS_APP, nodeUrl } from '../net/server';
+import { IS_APP } from '../net/server';
+import { findRooms, lookUp, MODE_NAMES, readCode } from '../net/rooms';
 import { useEffect, useState } from 'react';
 import { fillScreen } from '../touch/input';
 import { soundEngine } from '../audio/soundEngine';
@@ -41,16 +42,21 @@ export function LoginOverlay({
   const [team] = useState<TeamId>('alpha');
   const [roomCode, setRoomCode] = useState(urlCode);
   const [rooms, setRooms] = useState<RoomListItem[]>([]);
+  /** The room of the code above: null when there is none by that name right now */
+  const [friend, setFriend] = useState<RoomListItem | null | undefined>(undefined);
 
   useEffect(() => {
-    const load = () => {
-      fetch(nodeUrl('/api/rooms'))
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => { if (d?.rooms) setRooms(d.rooms); })
-        .catch(() => {});
-    };
-    load();
+    findRooms().then((list) => { if (list) setRooms(list.filter((r) => r.count < r.maxPlayers)); });
   }, []);
+  useEffect(() => { if (initialError) setAuthMsg(initialError); }, [initialError]);
+  useEffect(() => {
+    setFriend(undefined);
+    if (!/^[A-Z0-9]{4,8}$/.test(roomCode)) return;
+    let alive = true;
+    const look = () => lookUp(roomCode).then((r) => { if (alive) setFriend(r); });
+    const first = window.setTimeout(look, 300), id = window.setInterval(look, 5000);
+    return () => { alive = false; window.clearTimeout(first); window.clearInterval(id); };
+  }, [roomCode]);
 
   const enterWithProfile = (profile: PlayerProfile) => {
     fillScreen();
@@ -65,6 +71,7 @@ export function LoginOverlay({
       mode,
       city,
       team,
+      follow: !!roomCode.trim(),
       maxPlayers: 12
     });
   };
@@ -119,7 +126,14 @@ export function LoginOverlay({
           </button>
         </div>
 
-        {authMsg && <div className="lobby-error">{authMsg}</div>}
+        {authMsg && <div className="lobby-error" role="alert">{authMsg}</div>}
+        {friend && (
+          <div className="invite-card" role="status">
+            <b>{friend.host ? `${friend.host}'s room: ` : ''}{friend.name}</b>
+            <small>{friend.count >= friend.maxPlayers ? `Full right now (${friend.count} of ${friend.maxPlayers})` : `${friend.count} of ${friend.maxPlayers} players · ${friend.playing ? `${MODE_NAMES[friend.playing]} running` : friend.mode === 'Battle Arena' ? 'Arena lobby' : friend.mode}${friend.people?.length ? ` · ${friend.people.slice(0, 4).join(', ')}` : ''}`}</small>
+          </div>
+        )}
+        {friend === null && <div className="invite-card empty" role="status"><b>Room {roomCode}</b><small>Nobody is there yet. You will be its host until the others arrive.</small></div>}
 
         <div className="auth-fields">
           {(authMode === 'register' || authMode === 'guest') && (
@@ -194,9 +208,8 @@ export function LoginOverlay({
                 id="auth-room"
                 className="login-input"
                 type="text"
-                maxLength={8}
                 value={roomCode}
-                onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                onChange={(e) => setRoomCode(readCode(e.target.value))}
                 placeholder={rooms[0]?.code ? `Active: ${rooms[0].code}` : 'Auto-create room'}
               />
             </div>

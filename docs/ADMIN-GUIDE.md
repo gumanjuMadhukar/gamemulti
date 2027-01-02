@@ -34,7 +34,7 @@ Press Ctrl+C in that window to stop. Accounts are kept in the `.local` folder. D
    ```sql
    UPDATE users SET role = 'admin' WHERE email = 'you@example.com';
    ```
-
+x
 3. Sign in at https://game.madhukargumanju.com.np/admin.
 
 After that, make other people admins or moderators from the **Players** page.

@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useTexture } from '@react-three/drei';
+import { Html, useTexture } from '@react-three/drei';
 import { CuboidCollider, RigidBody, useRapier } from '@react-three/rapier';
 import * as THREE from 'three';
 import { radioEngine } from '../audio/radioEngine';
@@ -15,7 +15,9 @@ import {
   rayHitsMapCover
 } from '../data/battleMaps';
 import { groundSurface, uvSurface, worldSurface } from '../materials/pbrMaterials';
+import { arenaNet, sayArena } from '../net/arenaNet';
 import { RemotePlayer } from '../net/multiplayer';
+import { addSpot, BEHIND_MS, type Spot, spotAt } from '../net/track';
 import { movementSpreadMultiplier, sprayOffsetFor, WALLBANG_MULTIPLIER } from '../utils/ballistics';
 import { gameModeManager } from '../utils/gameModeManager';
 import { playerMotion } from '../utils/physicsEvents';
@@ -89,7 +91,17 @@ interface ArenaBot {
   /** Measured velocity in m/s, smoothed, which drives the legs */
   vx: number;
   vz: number;
+  /** In a shared match: a real player has this bot's place */
+  benched?: boolean;
+  /** Where the bot was, as told by the computer that moves it */
+  track?: Spot[];
 }
+
+/** What the player's body looks like from outside, between two frames */
+interface Body { spot: Spot; vx: number; vz: number; flash: number }
+/** A soldier stands 1.84 m tall here, and a little over 1.2 m crouched */
+const tallness = (rp: RemotePlayer) => ((rp.arena?.[1] ?? 0) & 3 ? 0.66 : 1);
+const PER_SIDE = 4;
 
 interface WeaponDrop {
   id: number;
@@ -102,6 +114,9 @@ interface WeaponDrop {
 interface ThrowableObj {
   kind: 'frag' | 'flash';
   fromBot?: boolean;
+  /** In a shared match: the bot that threw it, or that it came from another computer, which works out whom it hurts */
+  botId?: number;
+  relayed?: boolean;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   fuse: number;
@@ -134,7 +149,7 @@ interface Shockwave {
 
 function makeInitialBots(map: GeneratedBattleMap): ArenaBot[] {
   const [px, pz] = map.theme.spawnPoints[0];
-  const isTdm = gameModeManager.matchMode === 'tdm';
+  const isTdm = gameModeManager.matchMode === 'tdm' || arenaNet.on;
   // Balanced PUBG 4v4 TDM roster: 3 Alpha allies (with You = 4!) vs 4 Bravo enemies across Taumadhi Square!
   const defs: { name: string; team: 'alpha' | 'bravo'; x: number; z: number; angle: number; dist: number; weaponIdx: number }[] = isTdm
     ? [
@@ -144,7 +159,9 @@ function makeInitialBots(map: GeneratedBattleMap): ArenaBot[] {
         { name: 'Bravo-04', team: 'bravo', x: 4.5, z: -8.5, angle: -0.7, dist: 40, weaponIdx: 1 },
         { name: 'Alpha-02', team: 'alpha', x: -6.2, z: 17.5, angle: 2.3, dist: 16, weaponIdx: 1 },
         { name: 'Alpha-03', team: 'alpha', x: 6.2, z: 17.5, angle: 0.7, dist: 16, weaponIdx: 2 },
-        { name: 'Alpha-04', team: 'alpha', x: 0.0, z: 14.2, angle: 1.5, dist: 14, weaponIdx: 3 }
+        { name: 'Alpha-04', team: 'alpha', x: 0.0, z: 14.2, angle: 1.5, dist: 14, weaponIdx: 3 },
+        // Both sides can be real players, so each needs four bots to fill up with
+        ...(arenaNet.on ? [{ name: 'Alpha-01', team: 'alpha' as const, x: 3.2, z: 16.4, angle: 1.2, dist: 15, weaponIdx: 1 }] : [])
       ]
     : [
         { name: 'Bravo-01', team: 'bravo', x: -12, z: -6, angle: -2.4, dist: 38, weaponIdx: 1 },
@@ -606,7 +623,6 @@ export function ArenaShooter({
   onPlayerHit,
   onHeal,
   onPickup,
-  onRemoteHit,
   onMatchEnd
 }: {
   mapId: string;
@@ -616,12 +632,21 @@ export function ArenaShooter({
   onPlayerHit: (dmg: number, attacker: string) => void;
   onHeal?: (amount: number, label: string) => void;
   onPickup?: (label: string) => void;
-  onRemoteHit?: (targetId: string, kind: 'punch' | 'kick') => void;
   onMatchEnd?: (placement: number) => void;
 }) {
   const { camera } = useThree();
   const { world, rapier } = useRapier();
   const battleMap = useMemo(() => getBattleMap(mapId), [mapId]);
+  /** Whether this match began as a shared one. It goes on alone if the connection drops. */
+  const shared = useRef(arenaNet.on).current;
+  const peopleRef = useRef(remotePlayers);
+  peopleRef.current = remotePlayers;
+  /** The real players of this match */
+  const people = () => (arenaNet.on ? [...peopleRef.current.values()].filter((p) => p.playing) : []);
+  const bodies = useRef(new Map<string, Body>()).current;
+  const manGroups = useRef(new Map<string, THREE.Group>()).current;
+  const botShots = useRef<number[][]>([]);
+  const botsSentAt = useRef(0);
   const streamer = useMemo(() => {
     const ws = new WorldStreamer(battleMap.theme.wallColors, world, rapier);
     ws.update(0, 12, true);
@@ -632,17 +657,39 @@ export function ArenaShooter({
     pochinkiState.playerCtrl.attachRapier(world);
     const [sx, sz] = battleMap.theme.spawnPoints[0];
     pochinkiState.playerCtrl.snapToGround(streamer.activeHouses, sx, sz);
+    // The four of a side start next to each other instead of inside each other
+    if (arenaNet.on) {
+      const at = home();
+      Object.assign(ride, { ...at, spawn: at });
+      window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...at, onFoot: true } }));
+    }
     return () => {
       streamer.dispose();
       pochinkiState.activeHouses = [];
     };
   }, [streamer, world, battleMap]);
   const lostFor = useRef(0);
+  /** Where this player starts in a shared match */
+  const home = () => {
+    const bravo = arenaNet.team === 'bravo', tau = battleMap.id === 'bhaktapur';
+    const at = arenaSpawn(battleMap.id as BattleMapId, arenaNet.team);
+    // On the large maps the sides begin at opposite ends of the town
+    if (bravo && !tau) at.z -= 46;
+    const free = (x: number, z: number) => (tau ? !sampleTaumadhiFloor(x, z, 0).blocked : !streamer.isInsideHouseFootprint(x, z, 1.2)) && !mapObstacleHits(battleMap, x, z, 0.7);
+    const side = Math.ceil((arenaNet.slot % 8) / 2) * (arenaNet.slot % 2 ? 2 : -2);
+    for (let r = 0; r < 24; r += 1.5) {
+      for (let a = 0; a < (r ? 10 : 1); a++) {
+        const x = at.x + side + Math.sin(a * 0.628) * r, z = at.z + Math.cos(a * 0.628) * r;
+        if (free(x, z)) return { x, z, yaw: at.yaw };
+      }
+    }
+    return at;
+  };
   const contactTex = useMemo(makeContactShadow, []);
   useEffect(() => () => contactTex.dispose(), [contactTex]);
 
   const botsRef = useRef<ArenaBot[]>([]);
-  const botTargetCache = useRef<Map<number, { kind: 'player' | 'bot'; x: number; y: number; z: number; dist: number; blocked: boolean; bot?: ArenaBot; score: number } | null>>(new Map());
+  const botTargetCache = useRef<Map<number, { kind: 'player' | 'bot' | 'man'; x: number; y: number; z: number; dist: number; blocked: boolean; bot?: ArenaBot; man?: RemotePlayer; score: number } | null>>(new Map());
   const aiScanAt = useRef(0);
   const botGroups = useRef<(THREE.Group | null)[]>([]);
   const dropsRef = useRef<WeaponDrop[]>([]);
@@ -743,7 +790,22 @@ export function ArenaShooter({
     if (tracersRef.current.length > MAX_TRACERS) tracersRef.current.shift();
   };
 
+  const nameOf = (id: string) => {
+    if (id === arenaNet.me) return 'You';
+    const bot = /^b\d+$/.test(id) ? botsRef.current.find((b) => `b${b.id}` === id) : null;
+    return bot?.name ?? peopleRef.current.get(id)?.name ?? arenaNet.rows.find((r) => r[0] === id)?.[1] ?? 'Someone';
+  };
+
   const syncScoreboard = () => {
+    if (arenaNet.on) {
+      arenaState.scoreboardRows = arenaNet.rows
+        .filter(([id, , , k, d]) => k || d || !botsRef.current.find((b) => `b${b.id}` === id)?.benched)
+        .map(([id, , side, kills, deaths, headshots, damage]) => ({ name: nameOf(id), team: side, kills, deaths, headshots, damage, isYou: id === arenaNet.me }))
+        .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || b.damage - a.damage);
+      const mine = arenaNet.rows.find((r) => r[0] === arenaNet.me);
+      if (mine) { arenaState.kills = mine[3]; arenaState.deaths = mine[4]; arenaState.headshots = mine[5]; arenaState.damageDealt = mine[6]; }
+      return;
+    }
     const rows = [
       {
         name: 'You',
@@ -767,16 +829,17 @@ export function ArenaShooter({
     arenaState.scoreboardRows = rows;
   };
 
-  const awardBotKill = (bot: ArenaBot, weaponLabel: string, isHead: boolean, now: number) => {
-    dropsRef.current.push({ id: ++seq.current, x: bot.x, z: bot.z, weaponIdx: Math.min(3, bot.weaponIdx), born: now });
+  /** The weapon and the box that someone leaves behind */
+  const dropLoot = (ownerName: string, x: number, z: number, weaponIdx: number, now: number) => {
+    const wIdx = Math.min(3, weaponIdx);
+    dropsRef.current.push({ id: ++seq.current, x, z, weaponIdx: wIdx, born: now });
     if (dropsRef.current.length > 10) dropsRef.current.shift();
-    const wIdx = Math.min(3, bot.weaponIdx);
     const wDef = ARENA_WEAPONS[wIdx];
     arenaState.deathBoxes.push({
       id: ++seq.current,
-      ownerName: bot.name,
-      x: bot.x,
-      z: bot.z,
+      ownerName,
+      x,
+      z,
       createdAt: now,
       items: [
         { id: `w-${seq.current}`, kind: 'weapon', label: wDef.label, qty: 1, weaponIdx: wIdx },
@@ -787,7 +850,32 @@ export function ArenaShooter({
       ]
     });
     if (arenaState.deathBoxes.length > 10) arenaState.deathBoxes.shift();
+  };
 
+  const botDown = (bot: ArenaBot) => {
+    Object.assign(bot, { respawnTimer: 3.2, hp: bot.maxHp, armor: 60, ammo: bot.maxAmmo, medkits: 2, grenades: 2, blindTimer: 0, state: 'seek_cover', hasCover: false });
+  };
+
+  /** The reward and the cheering for taking someone out */
+  const celebrate = (weaponLabel: string, isHead: boolean) => {
+    arenaState.streak += 1;
+    const isFirst = !arenaState.firstBloodDone;
+    if (isFirst) arenaState.firstBloodDone = true;
+    announceKillStreak(arenaState.streak, isFirst);
+    if (Math.random() < 0.55) {
+      voiceChatEngine.speakCategory('combat', { speaker: 'Alpha-02', dist: 4, maxRange: 45 });
+    }
+    const bonus = (isHead ? 45 : 0) + (isFirst ? 100 : 0);
+    onKill(95 + bonus, isHead ? 75 : 45, isHead ? `${weaponLabel} HEADSHOT` : weaponLabel);
+  };
+
+  const awardBotKill = (bot: ArenaBot, weaponLabel: string, isHead: boolean, now: number, by: string) => {
+    if (arenaNet.on) {
+      botDown(bot);
+      sayArena({ type: 'died', bot: bot.id, by, zone: isHead ? 'head' : 'chest', w: weaponLabel });
+      return;
+    }
+    dropLoot(bot.name, bot.x, bot.z, bot.weaponIdx, now);
     bot.respawnTimer = (gameModeManager.matchMode === 'tdm' || gameModeManager.matchMode === 'arcade') ? 3.2 : 999;
     if (gameModeManager.matchMode !== 'tdm' && gameModeManager.matchMode !== 'arcade') {
       gameModeManager.aliveCount = Math.max(1, gameModeManager.aliveCount - 1);
@@ -808,10 +896,6 @@ export function ArenaShooter({
     bot.state = 'seek_cover';
     bot.hasCover = false;
     arenaState.kills += 1;
-    arenaState.streak += 1;
-    const isFirst = !arenaState.firstBloodDone;
-    if (isFirst) arenaState.firstBloodDone = true;
-    announceKillStreak(arenaState.streak, isFirst);
     if (arenaState.team === 'alpha') arenaState.alphaScore += 1;
     if (arenaState.team === 'bravo') arenaState.bravoScore += 1;
     if ((gameModeManager.matchMode === 'tdm' || gameModeManager.matchMode === 'arcade') && (arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) && !matchEndedRef.current) {
@@ -822,21 +906,22 @@ export function ArenaShooter({
       onMatchEnd?.(win ? 1 : 2);
     }
     pushKillFeed(`You ${isHead ? '⌖ HS' : '▸'} ${bot.name} (${weaponLabel})`, arenaState.team, isHead);
-    if (Math.random() < 0.55) {
-      voiceChatEngine.speakCategory('combat', { speaker: 'Alpha-02', dist: 4, maxRange: 45 });
-    }
-    const bonus = (isHead ? 45 : 0) + (isFirst ? 100 : 0);
-    onKill(95 + bonus, isHead ? 75 : 45, isHead ? `${weaponLabel} HEADSHOT` : weaponLabel);
+    celebrate(weaponLabel, isHead);
     syncScoreboard();
   };
 
-  const damageBot = (bot: ArenaBot, rawDmg: number, weaponLabel: string, isHead: boolean, now: number) => {
+  /** `by` names who shot when it was another player; the one who moves the bots works out what it did to them */
+  const damageBot = (bot: ArenaBot, rawDmg: number, weaponLabel: string, isHead: boolean, now: number, by = '') => {
+    if (arenaNet.on && !by) {
+      sayArena({ type: 'hit', to: `b${bot.id}`, n: rawDmg, zone: isHead ? 'head' : 'chest', w: weaponLabel });
+      if (!arenaNet.runner) { bot.flashHit = 0.16; return false; }
+    }
     const absorbed = bot.armor > 0 && !isHead ? Math.min(bot.armor, Math.round(rawDmg * 0.35)) : 0;
     bot.armor = Math.max(0, bot.armor - absorbed);
     const dmg = Math.max(4, rawDmg - absorbed);
     bot.hp -= dmg;
     bot.flashHit = 0.16;
-    arenaState.damageDealt += dmg;
+    if (!by) arenaState.damageDealt += dmg;
     // Immediately react tactically when shot: break open exposure and seek nearest cover!
     if (bot.hp > 0 && bot.state !== 'hiding') {
       const cover = findTacticalCoverSpot(battleMap, bot.x, bot.z, ride.x, ride.z);
@@ -851,8 +936,8 @@ export function ArenaShooter({
       }
     }
     if (bot.hp <= 0) {
-      awardBotKill(bot, weaponLabel, isHead, now);
-      return true;
+      awardBotKill(bot, weaponLabel, isHead, now, by || arenaNet.me);
+      return !arenaNet.on;
     }
     return false;
   };
@@ -886,12 +971,14 @@ export function ArenaShooter({
     }
     const dir = new THREE.Vector3();
     camera.getWorldDirection(dir);
-    throwablesRef.current.push({
+    const thrown: ThrowableObj = {
       kind,
       pos: camera.position.clone().addScaledVector(dir, 0.8),
       vel: dir.multiplyScalar(15.5).add(new THREE.Vector3(0, 4.2, 0)),
       fuse: kind === 'frag' ? 1.75 : 1.15
-    });
+    };
+    throwablesRef.current.push(thrown);
+    sayArena({ type: 'nade', kind, p: thrown.pos.toArray(), v: thrown.vel.toArray() });
     voiceChatEngine.speakCategory('combat', { speaker: 'Alpha-01', dist: 2, maxRange: 45, priority: 'high' });
     soundEngine.click(kind === 'frag' ? 620 : 1200, 0.09);
   };
@@ -907,8 +994,17 @@ export function ArenaShooter({
     const now = performance.now() / 1000;
     const fwd = new THREE.Vector3();
     camera.getWorldDirection(fwd);
+    for (const rp of people()) {
+      if (rp.team === arenaNet.team || now < (rp.downUntil ?? 0) || !rp.shown || Math.hypot(rp.shown.x - ride.x, rp.shown.z - ride.z) > 3.8) continue;
+      const dmg = kind === 'kick' ? 42 : 30;
+      spawnBurst(new THREE.Vector3(rp.shown.x, rp.shown.y + 1.5, rp.shown.z), fwd, 'blood');
+      pushDamagePopup(dmg, 'chest');
+      soundEngine.chime(kind === 'kick' ? 190 : 280);
+      sayArena({ type: 'hit', to: rp.id, n: dmg, zone: 'chest', w: kind === 'kick' ? 'KICK KO' : 'SLAP KO' });
+      return;
+    }
     for (const bot of botsRef.current) {
-      if (bot.respawnTimer > 0) continue;
+      if (bot.respawnTimer > 0 || bot.benched) continue;
       if (arenaState.team !== 'solo' && bot.team === arenaState.team) continue;
       if (Math.hypot(bot.x - ride.x, bot.z - ride.z) > 3.8) continue;
       const dmg = kind === 'kick' ? 42 : 30;
@@ -922,7 +1018,7 @@ export function ArenaShooter({
   };
 
   const fireShot = () => {
-    if (arenaState.respawnLeftSec > 0 || arenaState.buyMenuOpen || arenaState.lootOpen) return;
+    if (arenaState.respawnLeftSec > 0 || arenaState.buyMenuOpen || arenaState.lootOpen || arenaState.result) return;
     if (arenaState.alphaScore >= arenaState.targetScore || arenaState.bravoScore >= arenaState.targetScore) return;
     if (arenaState.holstered) { arenaState.holstered = false; soundEngine.click(1150, 0.05); }
     const now = performance.now() / 1000;
@@ -957,6 +1053,10 @@ export function ArenaShooter({
     let killedNow = false;
     let hitAny = false;
     let hitHead = false;
+    const foes = people().filter((rp) => rp.team !== arenaNet.team && rp.shown && rp.arena && now >= (rp.downUntil ?? 0));
+    /** All pellets of one shot reach a player as one hit */
+    const landed = new Map<string, { n: number; zone: string }>();
+    let lastTo: THREE.Vector3 | null = null;
 
     for (let p = 0; p < w.pellets; p++) {
       const dir = baseDir.clone();
@@ -989,26 +1089,28 @@ export function ArenaShooter({
       let hitRemote: RemotePlayer | null = null;
       let zone: 'head' | 'chest' | 'limb' = 'chest';
 
-      for (const rp of remotePlayers.values()) {
-        const head = new THREE.Vector3(rp.x, rp.y + 1.15, rp.z);
-        const chest = new THREE.Vector3(rp.x, rp.y + 0.52, rp.z);
-        const limb = new THREE.Vector3(rp.x, rp.y - 0.15, rp.z);
+      for (const rp of foes) {
+        // Where the player sees them, not where the newest message says they have got to
+        const { x, y, z } = rp.shown!, tall = tallness(rp);
+        const head = new THREE.Vector3(x, y + 1.84 * tall, z);
+        const chest = new THREE.Vector3(x, y + 1.24 * tall, z);
+        const limb = new THREE.Vector3(x, y + 0.55 * tall, z);
         const ph = head.clone().sub(origin).dot(dir);
-        if (ph > 0 && ph < bestT && origin.clone().addScaledVector(dir, ph).distanceTo(head) < 0.38) {
+        if (ph > 0 && ph < bestT && origin.clone().addScaledVector(dir, ph).distanceTo(head) < 0.36) {
           bestT = ph; hitRemote = rp; hitBot = null; zone = 'head'; continue;
         }
         const pc = chest.clone().sub(origin).dot(dir);
-        if (pc > 0 && pc < bestT && origin.clone().addScaledVector(dir, pc).distanceTo(chest) < 0.58) {
+        if (pc > 0 && pc < bestT && origin.clone().addScaledVector(dir, pc).distanceTo(chest) < 0.56) {
           bestT = pc; hitRemote = rp; hitBot = null; zone = 'chest'; continue;
         }
         const pl = limb.clone().sub(origin).dot(dir);
-        if (pl > 0 && pl < bestT && origin.clone().addScaledVector(dir, pl).distanceTo(limb) < 0.48) {
+        if (pl > 0 && pl < bestT && origin.clone().addScaledVector(dir, pl).distanceTo(limb) < 0.46) {
           bestT = pl; hitRemote = rp; hitBot = null; zone = 'limb';
         }
       }
 
       for (const bot of botsRef.current) {
-        if (bot.respawnTimer > 0) continue;
+        if (bot.respawnTimer > 0 || bot.benched) continue;
         if (arenaState.team !== 'solo' && bot.team === arenaState.team) continue;
         const cy = bot.crouching ? 0.66 : 1.0;
         const head = new THREE.Vector3(bot.x, 1.84 * cy, bot.z);
@@ -1033,17 +1135,20 @@ export function ArenaShooter({
       const dmg = Math.round(w.damage * mult * (coverHit && wallbang > 0 && wallbang < 1 ? wallbang : 1));
       const hitPos = origin.clone().addScaledVector(dir, bestT);
       if (w.id !== 'knife') spawnTracer(muzzle, hitPos, w.color);
+      lastTo = hitPos;
 
       if (hitRemote) {
         hitAny = true;
         arenaState.shotsHit += 1;
-        arenaState.damageDealt += dmg;
-        if (zone === 'head') { hitHead = true; arenaState.headshots += 1; }
+        if (zone === 'head') hitHead = true;
         spawnBurst(hitPos, dir, zone === 'head' ? 'head' : 'blood');
         pushDamagePopup(dmg, zone);
-        pushKillFeed(`You ${zone === 'head' ? '⌖ HS' : '▸'} ${hitRemote.name} (${w.label})`, arenaState.team, zone === 'head');
-        onRemoteHit?.(hitRemote.id, zone === 'head' ? 'kick' : 'punch');
-        if (zone === 'head') onKill(45, 25, `${w.label} HEADSHOT`);
+        const sum = landed.get(hitRemote.id) ?? { n: 0, zone };
+        sum.n += dmg;
+        if (zone === 'head') sum.zone = zone;
+        landed.set(hitRemote.id, sum);
+        const body = bodies.get(hitRemote.id);
+        if (body) body.flash = now + 0.16;
       } else if (hitBot) {
         hitAny = true;
         arenaState.shotsHit += 1;
@@ -1067,6 +1172,9 @@ export function ArenaShooter({
         }
       }
     }
+
+    for (const [to, { n, zone }] of landed) sayArena({ type: 'hit', to, n, zone, w: w.label });
+    if (lastTo) sayArena({ type: 'shot', w: wi, f: muzzle.toArray(), t: lastTo.toArray() });
 
     if (hitAny) {
       arenaState.hitAt = now;
@@ -1242,7 +1350,7 @@ export function ArenaShooter({
       if (e.key === '9' && !e.repeat) activateArmor(now);
       if (k === 'p' && !e.repeat) arenaState.fpv = !arenaState.fpv;
       if (k === 'r' && !e.repeat) reloadRef.current();
-      if (k === 't' && !e.repeat && gameModeManager.matchMode === 'arcade') {
+      if (k === 't' && !e.repeat && gameModeManager.matchMode === 'arcade' && !shared) {
         const distA = Math.hypot(ride.x - 10, ride.z + 10);
         const distB = Math.hypot(ride.x + 10, ride.z + 10);
         if (!bombState.current.planted && (distA < 6 || distB < 6)) {
@@ -1332,11 +1440,100 @@ export function ArenaShooter({
     };
   }, [onMatchEnd, battleMap, streamer]);
 
+  const botSpot = useRef<Spot>({ t: 0, x: 0, y: 0, z: 0, yaw: 0 }).current;
+  const myMove = useRef({ x: ride.x, z: ride.z, at: 0, speed: 0 }).current;
+
+  /** What the others see of this player */
+  const tellMatch = (now: number) => {
+    if (now - myMove.at < 0.05) return;
+    const gone = Math.hypot(ride.x - myMove.x, ride.z - myMove.z);
+    Object.assign(myMove, { speed: gone < 3 ? gone / (now - myMove.at) : 0, x: ride.x, z: ride.z, at: now });
+    const hidden = now < arenaState.cloakUntil || now < arenaState.spawnProtectUntil || arenaState.respawnLeftSec > 0;
+    const pose = (arenaState.stance === 'crouch' ? 1 : arenaState.stance === 'prone' ? 2 : 0) | (arenaState.ads || now - lastShot.current < 0.6 ? 4 : 0) | (arenaState.reloading ? 8 : 0) | (hidden ? 16 : 0);
+    arenaNet.client?.sendMove(ride.x, pochinkiState.playerCtrl.footY + 0.72, ride.z, ride.yaw, myMove.speed, false, [Math.round(arenaState.aimPitch * 100) / 100, pose, arenaState.weaponIdx, ride.hp]);
+  };
+
+  /** What the match has to say since the last frame */
+  const hearMatch = (now: number) => {
+    arenaState.matchLeftSec = Math.max(0, (arenaNet.endsAt - performance.now()) / 1000);
+    arenaState.alphaScore = arenaNet.alpha;
+    arenaState.bravoScore = arenaNet.bravo;
+    for (const m of arenaNet.inbox.splice(0)) {
+      if (m.type === 'shot') {
+        const rp = peopleRef.current.get(m.id), w = ARENA_WEAPONS[m.w] ?? ARENA_WEAPONS[1];
+        if (!rp) continue;
+        rp.shotAt = now;
+        // From the weapon that is seen, not from the camera behind it
+        const from = rp.shown ? new THREE.Vector3(rp.shown.x, rp.shown.y + 1.42 * tallness(rp), rp.shown.z) : new THREE.Vector3(...(m.f as [number, number, number]));
+        if (w.id !== 'knife') spawnTracer(from, new THREE.Vector3(...(m.t as [number, number, number])), rp.team === arenaNet.team ? '#38bdf8' : '#ff9c5a');
+        const loud = 1 - Math.hypot(from.x - ride.x, from.z - ride.z) / 130;
+        if (loud > 0.05) radioEngine.gunshot(w.id, loud * loud);
+      } else if (m.type === 'nade') {
+        throwablesRef.current.push({ kind: m.kind, relayed: true, pos: new THREE.Vector3(...(m.p as [number, number, number])), vel: new THREE.Vector3(...(m.v as [number, number, number])), fuse: m.bot ? 2.0 : m.kind === 'frag' ? 1.75 : 1.15 });
+      } else if (m.type === 'bots') {
+        if (arenaNet.runner) continue;
+        const seen = new Set<number>();
+        for (const [id, x, z, heading, hp, flags, lean] of m.b as number[][]) {
+          const b = botsRef.current.find((q) => q.id === id);
+          if (!b) continue;
+          seen.add(id);
+          // A bot that starts again elsewhere appears there
+          if (b.track?.length && flags & 2) b.track.length = 0;
+          addSpot((b.track ??= []), { t: performance.now(), x, y: 0, z, yaw: heading });
+          Object.assign(b, { hp, lean, crouching: !!(flags & 1), state: flags & 4 ? 'peek_attack' : flags & 1 ? 'hiding' : 'advance', healTimer: flags & 8 ? 1 : 0, reloadTimer: flags & 16 ? 1 : 0, blindTimer: flags & 32 ? 1 : 0 });
+          b.respawnTimer = flags & 2 ? Math.max(0.3, b.respawnTimer) : 0;
+        }
+        for (const b of botsRef.current) b.benched = !seen.has(b.id);
+        for (const [id, x, y, z] of m.s as number[][]) {
+          const b = botsRef.current.find((q) => q.id === id);
+          if (b) spawnTracer(new THREE.Vector3(b.x, 1.48, b.z), new THREE.Vector3(x, y, z), b.team === arenaNet.team ? '#38bdf8' : '#ff9c5a');
+        }
+      } else if (m.type === 'bot_hit') {
+        const b = botsRef.current.find((q) => q.id === m.bot);
+        if (b && !b.benched && b.respawnTimer <= 0) damageBot(b, m.n, m.w, m.zone === 'head', now, m.by);
+      } else if (m.type === 'hurt') {
+        if (arenaState.respawnLeftSec > 0 || now < arenaState.spawnProtectUntil || arenaState.result) continue;
+        const raw = now < arenaState.armorActiveUntil ? Math.round(m.n * 0.5) : m.n;
+        const absorbed = m.zone === 'head' ? 0 : Math.min(arenaState.armor, Math.round(raw * 0.45));
+        arenaState.armor -= absorbed;
+        arenaState.damageFlashAt = now;
+        arenaState.damageAngleDeg = THREE.MathUtils.radToDeg(Math.atan2(ride.x - m.x, ride.z - m.z) - ride.yaw);
+        soundEngine.chime(210);
+        arenaNet.lastHurt = { by: m.by, zone: m.zone, w: m.w };
+        onPlayerHit(Math.max(1, raw - absorbed), nameOf(m.by));
+      } else if (m.type === 'kill') {
+        const bot = botsRef.current.find((b) => `b${b.id}` === m.id), rp = peopleRef.current.get(m.id);
+        const side = arenaNet.rows.find((r) => r[0] === (m.by || m.id))?.[2] ?? 'alpha';
+        if (bot) {
+          dropLoot(bot.name, bot.x, bot.z, bot.weaponIdx, now);
+          if (!arenaNet.runner) bot.respawnTimer = 3.2;
+        } else if (rp) {
+          rp.downUntil = now + 2.65;
+          if (rp.shown) { dropLoot(rp.name, rp.shown.x, rp.shown.z, rp.arena?.[2] ?? 1, now); spawnBurst(new THREE.Vector3(rp.shown.x, rp.shown.y + 1.2, rp.shown.z), upVec, 'blood'); }
+        }
+        pushKillFeed(m.by ? `${nameOf(m.by)} ${m.head ? '⌖ HS' : '▸'} ${nameOf(m.id)} (${m.w})` : `${nameOf(m.id)} fell`, side, m.head);
+        if (m.by === arenaNet.me) { arenaState.killAt = now; celebrate(m.w, m.head); }
+        syncScoreboard();
+        force((n) => n + 1);
+      } else if (m.type === 'over') {
+        arenaNet.over = true;
+        arenaState.result = m.win;
+        arenaState.respawnLeftSec = 0;
+        arenaState.damageFlashAt = -10;
+        arenaState.flashBlindSec = 0;
+        firing.current = false;
+        syncScoreboard();
+        if (!matchEndedRef.current) { matchEndedRef.current = true; onMatchEnd?.(m.win === arenaNet.team ? 1 : 2); }
+      }
+    }
+  };
+
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
     const now = performance.now() / 1000;
 
-    arenaState.matchLeftSec = Math.max(0, arenaState.matchLeftSec - dt);
+    if (arenaNet.on) { hearMatch(now); tellMatch(now); }
+    else arenaState.matchLeftSec = Math.max(0, arenaState.matchLeftSec - dt);
     if (arenaState.flashBlindSec > 0) arenaState.flashBlindSec = Math.max(0, arenaState.flashBlindSec - dt);
 
     if (arenaState.respawnLeftSec > 0) {
@@ -1345,7 +1542,7 @@ export function ArenaShooter({
         const isTau = battleMap.id === 'bhaktapur';
         const sx = isTdmSpawnX(arenaState.team, isTau, battleMap.theme.spawnPoints[0][0]);
         const sz = isTdmSpawnZ(arenaState.team, isTau, battleMap.theme.spawnPoints[0][1]);
-        window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { x: sx, z: sz, yaw: arenaState.team === 'bravo' ? Math.PI : 0 } }));
+        window.dispatchEvent(new CustomEvent('empire:teleport', { detail: shared ? home() : { x: sx, z: sz, yaw: arenaState.team === 'bravo' ? Math.PI : 0 } }));
         resetArenaWeapons();
         arenaState.spawnProtectUntil = now + 3.5;
       }
@@ -1354,7 +1551,7 @@ export function ArenaShooter({
     // Stream 250m Pochinki sectors around player & smoothly swing interactive hinged doors
     // Not at once: for a moment while leaving, the player is already back in the city
     lostFor.current = Math.hypot(ride.x, ride.z) > ARENA_LIMIT ? lostFor.current + dt : 0;
-    if (lostFor.current > 1) window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...arenaSpawn(battleMap.id as BattleMapId, arenaState.team), onFoot: true } }));
+    if (lostFor.current > 1) window.dispatchEvent(new CustomEvent('empire:teleport', { detail: { ...(shared ? home() : arenaSpawn(battleMap.id as BattleMapId, arenaState.team)), onFoot: true } }));
     streamer.update(ride.x, ride.z);
     pochinkiState.activeHouses = streamer.activeHouses;
     stepDoors(streamer.activeHouses, dt);
@@ -1512,7 +1709,22 @@ export function ArenaShooter({
           ride.shake = Math.min(1, ride.shake + 0.65);
           spawnBurst(th.pos, upVec, 'explosion');
           shockwavesRef.current.push({ pos: th.pos.clone(), born: now, life: 0.45, color: '#ff8c00' });
-          if (th.fromBot) {
+          // Whoever threw it, or moves the bot that did, works out whom it reached
+          if (arenaNet.on && !th.relayed) {
+            const from = th.botId !== undefined ? botsRef.current.find((b) => b.id === th.botId)?.team : arenaNet.team;
+            const reached = people().filter((p) => p.team !== from && p.shown && now >= (p.downUntil ?? 0)).map((p) => ({ id: p.id, x: p.shown!.x, y: p.shown!.y + 1.35 * tallness(p), z: p.shown!.z }));
+            if (from !== arenaNet.team) reached.push({ id: arenaNet.me, x: ride.x, y: playerCenterY, z: ride.z });
+            for (const p of reached) {
+              const d = Math.hypot(p.x - th.pos.x, p.z - th.pos.z);
+              if (d > 8.5 || isLineBlocked(th.pos.x, th.pos.y + 0.25, th.pos.z, p.x, p.y, p.z)) continue;
+              const n = Math.round((th.botId !== undefined ? 52 : 120) * (1 - d / 9));
+              if (th.botId === undefined) pushDamagePopup(n, 'chest');
+              sayArena({ type: 'hit', to: p.id, n, zone: 'chest', w: 'FRAG GRENADE', bot: th.botId, x: th.pos.x, z: th.pos.z });
+            }
+          }
+          if (th.relayed || (arenaNet.on && th.fromBot)) {
+            // Seen and heard here, counted there
+          } else if (th.fromBot) {
             const dp = Math.hypot(ride.x - th.pos.x, ride.z - th.pos.z);
             const blockedByWall = isLineBlocked(th.pos.x, th.pos.y + 0.25, th.pos.z, ride.x, playerCenterY, ride.z);
             if (!blockedByWall && dp < 8.5 && arenaState.respawnLeftSec <= 0 && now >= arenaState.spawnProtectUntil) {
@@ -1525,7 +1737,7 @@ export function ArenaShooter({
             }
           } else {
             for (const bot of botsRef.current) {
-              if (bot.respawnTimer > 0) continue;
+              if (bot.respawnTimer > 0 || bot.benched) continue;
               if (arenaState.team !== 'solo' && bot.team === arenaState.team) continue;
               const d = Math.hypot(bot.x - th.pos.x, bot.z - th.pos.z);
               if (d < 9.5 && !isLineBlocked(th.pos.x, th.pos.y + 0.25, th.pos.z, bot.x, bot.crouching ? 0.85 : 1.35, bot.z)) {
@@ -1652,8 +1864,58 @@ export function ArenaShooter({
       return dist;
     };
 
+    // The real players, where their last messages put them
+    const others = people();
+    for (const rp of others) {
+      let body = bodies.get(rp.id);
+      if (!body) bodies.set(rp.id, (body = { spot: { t: 0, x: rp.x, y: rp.y, z: rp.z, yaw: rp.yaw }, vx: 0, vz: 0, flash: 0 }));
+      const wasX = body.spot.x, wasZ = body.spot.z;
+      if (rp.track?.length) spotAt(rp.track, performance.now() - BEHIND_MS, body.spot);
+      const { x, y, z, yaw } = body.spot;
+      rp.shown = { x, y: y - 0.72, z };
+      if (dt > 0 && Math.hypot(x - wasX, z - wasZ) < 2) {
+        const settle = 1 - Math.exp(-12 * dt);
+        body.vx += ((x - wasX) / dt - body.vx) * settle;
+        body.vz += ((z - wasZ) / dt - body.vz) * settle;
+      }
+      const up = now >= (rp.downUntil ?? 0) && rp.arena !== undefined, g = manGroups.get(rp.id);
+      if (g) { g.visible = up; g.position.set(x, y - 0.72, z); g.rotation.y = yaw + Math.PI; }
+      if (!up) continue;
+      noteShadowMover(x, z);
+      // Friends always show; an enemy gives away the spot by shooting
+      if (rp.team === arenaNet.team) radar.push({ x, z, kind: 'ally' });
+      else if (now - (rp.shotAt ?? -10) < 2) radar.push({ x, z, kind: 'enemy' });
+    }
+    if (shared && !(arenaNet.on && !arenaNet.runner)) {
+      const left = { alpha: PER_SIDE, bravo: PER_SIDE };
+      left[arenaNet.team] -= 1;
+      for (const rp of others) left[rp.team ?? 'alpha'] -= 1;
+      for (const b of botsRef.current) b.benched = !arenaState.botsEnabled || left[b.team]-- <= 0;
+    }
+    const followed = arenaNet.on && !arenaNet.runner;
+    const lastThinker = botsRef.current.reduce((n, b, i) => (b.benched || b.respawnTimer > 0 || b.blindTimer > 0 ? n : i), -1);
+
     botsRef.current.forEach((b, i) => {
       const g = botGroups.current[i];
+      if (b.benched || arenaState.result) { if (g) g.visible = !b.benched && b.respawnTimer <= 0; return; }
+      if (followed) {
+        const fromX = b.x, fromZ = b.z;
+        b.respawnTimer = Math.max(0, b.respawnTimer - dt);
+        b.flashHit = Math.max(0, b.flashHit - dt);
+        if (b.track?.length) {
+          const at = spotAt(b.track, performance.now() - BEHIND_MS, botSpot);
+          b.x = at.x; b.z = at.z; b.heading = b.face = at.yaw;
+        }
+        if (dt > 0 && Math.hypot(b.x - fromX, b.z - fromZ) < 2) {
+          const settle = 1 - Math.exp(-12 * dt);
+          b.vx += ((b.x - fromX) / dt - b.vx) * settle;
+          b.vz += ((b.z - fromZ) / dt - b.vz) * settle;
+        }
+        if (g) { g.visible = b.respawnTimer <= 0; g.position.set(b.x, 0, b.z); g.rotation.y = b.heading; }
+        if (b.respawnTimer <= 0) { noteShadowMover(b.x, b.z); radar.push({ x: b.x, z: b.z, kind: b.team === arenaNet.team ? 'ally' : 'enemy' }); }
+        return;
+      }
+      if (b.track) b.track.length = 0;
       if (!arenaState.botsEnabled || b.respawnTimer > 0) {
         if (b.respawnTimer > 0) {
           b.respawnTimer = Math.max(0, b.respawnTimer - dt);
@@ -1707,7 +1969,7 @@ export function ArenaShooter({
 
         // Squad dispersion repulsion so teammates NEVER clump side-by-side in the road!
         for (const other of botsRef.current) {
-          if (other.id === b.id || other.respawnTimer > 0) continue;
+          if (other.id === b.id || other.respawnTimer > 0 || other.benched) continue;
           const sx = b.x - other.x;
           const sz = b.z - other.z;
           const sd = Math.hypot(sx, sz);
@@ -1726,8 +1988,8 @@ export function ArenaShooter({
         const playerEyeY = pochinkiState.playerCtrl.footY + (arenaState.stance === 'prone' ? 0.36 : arenaState.stance === 'crouch' ? 0.88 : 1.46);
         const botEyeY = b.crouching ? 1.0 : 1.5;
         let bestTarget = botTargetCache.current.get(b.id) ?? null;
-        if (now >= aiScanAt.current || !bestTarget || (bestTarget.bot && bestTarget.bot.respawnTimer > 0)) {
-          if (i === botsRef.current.length - 1) aiScanAt.current = now + 0.18;
+        if (now >= aiScanAt.current || !bestTarget || (bestTarget.bot && (bestTarget.bot.respawnTimer > 0 || bestTarget.bot.benched)) || (bestTarget.man && now < (bestTarget.man.downUntil ?? 0))) {
+          if (i === lastThinker) aiScanAt.current = now + 0.18;
           bestTarget = null;
           if (isEnemy && now >= arenaState.cloakUntil && arenaState.respawnLeftSec <= 0 && gameModeManager.phase === 'combat' && now >= arenaState.spawnProtectUntil) {
             const d = Math.hypot(ride.x - b.x, ride.z - b.z);
@@ -1736,8 +1998,16 @@ export function ArenaShooter({
             const score = (blk ? 0 : 65) + 45 - Math.abs(d - idealD) * 0.5;
             bestTarget = { kind: 'player', x: ride.x, y: playerEyeY, z: ride.z, dist: d, blocked: blk, score };
           }
+          for (const rp of others) {
+            if (rp.team === b.team || !rp.shown || now < (rp.downUntil ?? 0) || (rp.arena?.[1] ?? 16) & 16) continue;
+            const { x, z } = rp.shown, y = rp.shown.y + 1.46 * tallness(rp);
+            const d = Math.hypot(x - b.x, z - b.z);
+            const blk = isLineBlocked(b.x, botEyeY, b.z, x, y, z);
+            const score = (blk ? 0 : 65) + 45 - Math.abs(d - (b.weaponIdx === 2 ? 14 : b.weaponIdx === 3 ? 42 : 28)) * 0.5;
+            if (!bestTarget || score > bestTarget.score) bestTarget = { kind: 'man', x, y, z, dist: d, blocked: blk, man: rp, score };
+          }
           for (const foe of botsRef.current) {
-            if (foe.team === b.team || foe.respawnTimer > 0) continue;
+            if (foe.team === b.team || foe.respawnTimer > 0 || foe.benched) continue;
             const d = Math.hypot(foe.x - b.x, foe.z - b.z);
             const fy = foe.crouching ? 0.92 : 1.42;
             const blk = isLineBlocked(b.x, botEyeY, b.z, foe.x, fy, foe.z);
@@ -1752,6 +2022,10 @@ export function ArenaShooter({
         } else if (bestTarget.kind === 'player') {
           bestTarget.x = ride.x; bestTarget.y = playerEyeY; bestTarget.z = ride.z;
           bestTarget.dist = Math.hypot(ride.x - b.x, ride.z - b.z);
+        } else if (bestTarget.man?.shown) {
+          bestTarget.x = bestTarget.man.shown.x; bestTarget.z = bestTarget.man.shown.z;
+          bestTarget.y = bestTarget.man.shown.y + 1.46 * tallness(bestTarget.man);
+          bestTarget.dist = Math.hypot(bestTarget.x - b.x, bestTarget.z - b.z);
         } else if (bestTarget.bot) {
           bestTarget.x = bestTarget.bot.x; bestTarget.z = bestTarget.bot.z;
           bestTarget.y = bestTarget.bot.crouching ? 0.92 : 1.42;
@@ -1827,16 +2101,19 @@ export function ArenaShooter({
               b.lean = 0;
               if (bestTarget) faceToward(bestTarget.x, bestTarget.z);
               // Toss a real frag grenade over cover if enemy hides within throw range!
-              if (isEnemy && bestTarget && bestTarget.kind === 'player' && b.grenades > 0 && b.grenadeCd <= 0 && pDist > 10 && pDist < 32 && losBlocked) {
+              if (bestTarget && (bestTarget.kind === 'man' || (isEnemy && bestTarget.kind === 'player')) && b.grenades > 0 && b.grenadeCd <= 0 && pDist > 10 && pDist < 32 && losBlocked) {
                 b.grenades -= 1;
                 b.grenadeCd = 14 + Math.random() * 6;
-                throwablesRef.current.push({
+                const thrown: ThrowableObj = {
                   kind: 'frag',
                   fromBot: true,
+                  botId: arenaNet.on ? b.id : undefined,
                   pos: new THREE.Vector3(b.x, 1.5, b.z),
                   vel: new THREE.Vector3(dirToTargetX * (pDist * 0.62), 6.2, dirToTargetZ * (pDist * 0.62)),
                   fuse: 2.0
-                });
+                };
+                throwablesRef.current.push(thrown);
+                sayArena({ type: 'nade', kind: 'frag', p: thrown.pos.toArray(), v: thrown.vel.toArray(), bot: b.team });
               }
               if (b.stateTimer <= 0) {
                 if (b.peekCount >= 2 || pDist > 75) {
@@ -1889,11 +2166,17 @@ export function ArenaShooter({
                   const from = new THREE.Vector3(b.x, 1.48, b.z);
                   const spread = Math.min(0.95, 0.22 + pDist * 0.011);
                   const tracerCol = b.team === arenaState.team ? '#38bdf8' : '#ff9c5a';
-                  spawnTracer(from, new THREE.Vector3(bestTarget.x + (Math.random() - 0.5) * spread, bestTarget.y - 0.12, bestTarget.z + (Math.random() - 0.5) * spread), tracerCol);
+                  const to = new THREE.Vector3(bestTarget.x + (Math.random() - 0.5) * spread, bestTarget.y - 0.12, bestTarget.z + (Math.random() - 0.5) * spread);
+                  spawnTracer(from, to, tracerCol);
+                  if (arenaNet.on) botShots.current.push([b.id, to.x, to.y, to.z]);
                   const baseAcc = b.weaponIdx === 3 ? 0.52 : b.weaponIdx === 2 ? 0.44 : 0.36;
                   const hitChance = Math.max(0.12, baseAcc - pDist * 0.003);
                   if (Math.random() < hitChance && !isLineBlocked(b.x, botEyeY, b.z, bestTarget.x, bestTarget.y, bestTarget.z)) {
-                    if (bestTarget.kind === 'player') {
+                    if (arenaNet.on && bestTarget.kind !== 'bot') {
+                      // This player too is told by the server, so every hit is counted the same way
+                      const n = b.weaponIdx === 3 ? 18 : b.weaponIdx === 2 ? 12 : 6 + Math.floor(Math.random() * 5);
+                      sayArena({ type: 'hit', to: bestTarget.man?.id ?? arenaNet.me, bot: b.id, n, zone: 'chest', w: ARENA_WEAPONS[b.weaponIdx].label, x: b.x, z: b.z });
+                    } else if (bestTarget.kind === 'player') {
                       const baseDmg = b.weaponIdx === 3 ? 18 : b.weaponIdx === 2 ? 12 : 6 + Math.floor(Math.random() * 5);
                       const rawDmg = now < arenaState.armorActiveUntil ? Math.round(baseDmg * 0.5) : baseDmg;
                       const absorbed = arenaState.armor > 0 ? Math.min(arenaState.armor, Math.round(rawDmg * 0.5)) : 0;
@@ -1912,7 +2195,9 @@ export function ArenaShooter({
                       foe.hp -= dmg;
                       foe.flashHit = 0.14;
                       b.damage += Math.round(dmg);
-                      if (foe.hp <= 0) {
+                      if (foe.hp <= 0 && arenaNet.on) {
+                        awardBotKill(foe, ARENA_WEAPONS[b.weaponIdx].label, isHs, now, `b${b.id}`);
+                      } else if (foe.hp <= 0) {
                         foe.respawnTimer = (gameModeManager.matchMode === 'tdm' || gameModeManager.matchMode === 'arcade') ? 3.2 : 999;
                         foe.deaths += 1;
                         foe.hp = foe.maxHp;
@@ -1964,6 +2249,17 @@ export function ArenaShooter({
         if (b.respawnTimer <= 0) noteShadowMover(b.x, b.z);
       }
     });
+
+    // The others see the bots through these, ten times a second
+    if (arenaNet.on && arenaNet.runner && now - botsSentAt.current > 0.1) {
+      botsSentAt.current = now;
+      const on = botsRef.current.filter((b) => !b.benched);
+      sayArena({
+        type: 'bots', s: botShots.current,
+        b: on.map((b) => [b.id, b.x, b.z, b.heading, b.hp, (b.crouching ? 1 : 0) | (b.respawnTimer > 0 ? 2 : 0) | (b.state === 'peek_attack' ? 4 : 0) | (b.healTimer > 0 ? 8 : 0) | (b.reloadTimer > 0 ? 16 : 0) | (b.blindTimer > 0 ? 32 : 0), b.lean, b.team === 'bravo' ? 1 : 0].map((v) => Math.round(v * 100) / 100))
+      });
+      botShots.current = [];
+    }
 
     arenaState.radarBlips = radar;
     if (Math.random() < 0.05) syncScoreboard();
@@ -2040,6 +2336,35 @@ export function ArenaShooter({
         );
       })}
 
+      {/* The real players of a shared match */}
+      {people().map((rp) => {
+        const ally = rp.team === arenaNet.team, team = rp.team ?? 'alpha';
+        return (
+          <group key={rp.id} ref={(el) => { if (el) manGroups.set(rp.id, el); else manGroups.delete(rp.id); }} visible={false}>
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, 0]}>
+              <planeGeometry args={[1.2, 1.2]} />
+              <meshBasicMaterial map={contactTex} transparent depthWrite={false} />
+            </mesh>
+            <Suspense fallback={null}>
+              <ArenaBotSoldier
+                team={team}
+                isAlly={ally}
+                hpRatio={(rp.arena?.[3] ?? 100) / 100}
+                hitFlash={(bodies.get(rp.id)?.flash ?? 0) > performance.now() / 1000}
+                crouching={tallness(rp) < 1}
+                live={() => {
+                  const b = bodies.get(rp.id), pose = rp.arena?.[1] ?? 0, speed = b ? Math.hypot(b.vx, b.vz) : 0;
+                  return { speed, drift: b ? wrapAngle(Math.atan2(b.vx, b.vz) - b.spot.yaw - Math.PI) : 0, pitch: rp.arena?.[0] ?? 0, aiming: !!(pose & 4) || speed < 0.4, crouching: !!(pose & 3), lean: 0, reloading: !!(pose & 8), stunned: false };
+                }}
+                statusTag=""
+              />
+            </Suspense>
+            {/* Enemies are not labelled: finding them is the game */}
+            {ally && <Html position={[0, 2.35, 0]} center distanceFactor={14}><div className="remote-tag ally"><b>{rp.name}</b></div></Html>}
+          </group>
+        );
+      })}
+
       {/* Pooled Thrown Grenades / Flashbangs */}
       {Array.from({ length: MAX_THROWN }, (_, i) => (
         <mesh key={`th-${i}`} ref={(el) => { thrownMeshes.current[i] = el; }} visible={false} castShadow>
@@ -2091,7 +2416,7 @@ export function ArenaShooter({
       </group>
 
       {/* CS:GO Bombsite A & B Markers + Live C4 Charge */}
-      {gameModeManager.matchMode === 'arcade' && [[10, -10], [-10, -10]].map(([bx, bz], i) => (
+      {gameModeManager.matchMode === 'arcade' && !shared && [[10, -10], [-10, -10]].map(([bx, bz], i) => (
         <mesh key={`site-${i}`} rotation={[-Math.PI / 2, 0, 0]} position={[bx, 0.028, bz]}>
           <ringGeometry args={[2.1, 2.5, 24]} />
           <meshBasicMaterial color="#ef4444" transparent opacity={0.35} depthWrite={false} />

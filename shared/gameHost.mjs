@@ -13,16 +13,18 @@ const HOLD_MS = 8000;
 /** Chooses a room for a player who does not care which one, without sending a whole crowd to the same last seat */
 function matchmaker(list, newCode) {
   const held = new Map();
-  return () => {
+  /** `not` is the room the player is in already */
+  return (not = '') => {
     const now = Date.now();
     for (const [code, h] of held) { h.until = h.until.filter((t) => t > now); if (!h.until.length) held.delete(code); }
     const seats = (code) => held.get(code)?.until.length ?? 0;
-    const all = list(), known = new Set(all.map((r) => r.code));
+    // Private rooms are only for those who were given the code
+    const every = list(), all = every.filter((r) => r.open !== false), known = new Set(every.map((r) => r.code));
     // Rooms handed out a moment ago that nobody has reached yet
     for (const code of held.keys()) if (!known.has(code)) all.push({ code, count: 0, maxPlayers: 12 });
     // The fullest room with space: a city is more fun with people in it
     let best = null;
-    for (const r of all) if (r.count + seats(r.code) < r.maxPlayers && (!best || r.count + seats(r.code) > best.count + seats(best.code))) best = r;
+    for (const r of all) if (r.code !== not && r.count + seats(r.code) < r.maxPlayers && (!best || r.count + seats(r.code) > best.count + seats(best.code))) best = r;
     const code = best?.code ?? newCode((c) => known.has(c) || held.has(c));
     const h = held.get(code) ?? { until: [] };
     h.until.push(now + HOLD_MS);

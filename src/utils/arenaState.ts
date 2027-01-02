@@ -158,6 +158,8 @@ export const arenaState = {
   bravoScore: 0,
   targetScore: 40,
   matchLeftSec: 600,
+  /** How a shared match ended; empty while it runs */
+  result: '' as '' | 'alpha' | 'bravo' | 'draw',
   respawnLeftSec: 0,
   spawnProtectUntil: 0,
   pingMs: 0,
@@ -239,6 +241,7 @@ export function resetArenaMatch() {
   resetArenaWeapons();
   arenaState.alphaScore = 0;
   arenaState.bravoScore = 0;
+  arenaState.result = '';
   arenaState.kills = 0;
   arenaState.deaths = 0;
   arenaState.damageDealt = 0;
@@ -280,3 +283,4 @@ export function resetArenaMatch() {
   arenaState.hitAt = -10;
   arenaState.killAt = -10;
 }
+if (import.meta.env.VITE_TEST && typeof window !== 'undefined') Object.assign(window, { __arena: arenaState });

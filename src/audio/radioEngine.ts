@@ -99,11 +99,11 @@ class RadioAndSfxEngine {
   }
 
   /** Crisp Counter-Strike inspired gunshot synthesis */
-  gunshot(kind: 'pistol' | 'rifle' | 'shotgun' | 'sniper' | 'knife') {
+  gunshot(kind: 'pistol' | 'rifle' | 'shotgun' | 'sniper' | 'knife', loud = 1) {
     const ctx = this.ensure();
     if (!ctx) return;
     if (kind === 'knife') {
-      this.playNote(680, 0.08, 'triangle', 0.04, 1800);
+      this.playNote(680, 0.08, 'triangle', 0.04 * loud, 1800);
       return;
     }
     const now = ctx.currentTime;
@@ -119,12 +119,12 @@ class RadioAndSfxEngine {
     f.frequency.setValueAtTime(kind === 'sniper' ? 680 : kind === 'shotgun' ? 520 : kind === 'rifle' ? 1150 : 1450, now);
     f.Q.value = 0.7;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(kind === 'sniper' ? 0.28 : kind === 'shotgun' ? 0.25 : 0.16, now);
+    g.gain.setValueAtTime((kind === 'sniper' ? 0.28 : kind === 'shotgun' ? 0.25 : 0.16) * loud, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(f).connect(g).connect(this.effects!);
     src.start(now);
     // Low punch body
-    this.playNote(kind === 'sniper' ? 92 : kind === 'shotgun' ? 78 : 132, 0.11, 'sine', kind === 'sniper' ? 0.2 : 0.12, 320);
+    this.playNote(kind === 'sniper' ? 92 : kind === 'shotgun' ? 78 : 132, 0.11, 'sine', (kind === 'sniper' ? 0.2 : 0.12) * loud, 320);
   }
 
   /** Iconic crisp CS headshot metallic "dink!" */

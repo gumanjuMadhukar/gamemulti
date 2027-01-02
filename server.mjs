@@ -36,9 +36,12 @@ function sendJson(res, status, body) {
 
 /** The public answers are the same for everyone, so a crowd at the sign-in screen costs one list a second */
 let roomsAnswer = { at: 0, body: '' };
-function publicRooms() {
+function publicRooms(search = '') {
+  const open = () => game.list().filter((r) => r.open !== false).sort((a, b) => b.count - a.count);
+  const q = search.trim().toLowerCase().slice(0, 32);
+  if (q) return JSON.stringify({ rooms: open().filter((r) => [r.code, r.name, r.host, ...r.people].some((s) => s.toLowerCase().includes(q))).slice(0, 100), maxPerRoom: MAX_ROOM_PLAYERS });
   if (Date.now() - roomsAnswer.at > 1000) {
-    const rooms = game.list().sort((a, b) => b.count - a.count).slice(0, 200);
+    const rooms = open().slice(0, 100);
     roomsAnswer = { at: Date.now(), body: JSON.stringify({ rooms, maxPerRoom: MAX_ROOM_PLAYERS }) };
   }
   return roomsAnswer.body;
@@ -77,14 +80,22 @@ const server = http.createServer((req, res) => {
   // Live public room directory API (max 50 players per room + auto-overflow flag)
   if (urlPath === '/api/rooms') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
-    res.end(publicRooms());
+    res.end(publicRooms(new URL(rawUrl, 'http://x').searchParams.get('q') || ''));
+    return;
+  }
+
+  // What an invite leads to. Works for private rooms too, for whoever has the code.
+  if (urlPath === '/api/room') {
+    const code = (new URL(rawUrl, 'http://x').searchParams.get('code') || '').trim().toUpperCase();
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ ok: true, room: game.list().find((r) => r.code === code) ?? null }));
     return;
   }
 
   // Matchmaking: the fullest room that still has space, or the code of a new one
   if (urlPath === '/api/matchmake') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({ ok: true, ...game.matchmake() }));
+    res.end(JSON.stringify({ ok: true, ...game.matchmake((new URL(rawUrl, 'http://x').searchParams.get('not') || '').toUpperCase()) }));
     return;
   }
 

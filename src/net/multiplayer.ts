@@ -11,14 +11,37 @@ export interface RemotePlayer {
   muted?: boolean;
   lastMsg?: string;
   lastMsgTs?: number;
+  /** What they are doing: 'lobby', 'match', or the city they are in. People in another place are not drawn here. */
+  place?: string;
+  team?: 'alpha' | 'bravo';
+  ready?: boolean;
+  playing?: boolean;
+  /** In a match: aim above the horizon, pose bits (1 crouching, 2 lying, 4 aiming, 8 reloading, 16 bots do not see them), weapon, health */
+  arena?: [number, number, number, number];
+  /** Where they are drawn at the moment, which is what a shot has to hit */
+  shown?: { x: number; y: number; z: number };
+  /** In a match, in performance.now() seconds: lying on the ground until, and last heard shooting */
+  downUntil?: number;
+  shotAt?: number;
   /** Recent reported positions, for drawing them at an even pace */
   track?: Spot[];
 }
+
+export interface Plan { mode: 'tdm' | 'arcade' | 'classic'; map: string; size: 'solo' | 'duo' | 'squad'; level: string; bots: boolean }
+/** id, name (empty for bots), team, kills, deaths, headshots, damage */
+export type ScoreLine = [string, string, 'alpha' | 'bravo', number, number, number, number];
+export interface MatchState extends Plan { id: string; target: number; left: number; alpha: number; bravo: number; runner: string; people: [string, 'alpha' | 'bravo'][]; rows: ScoreLine[] }
 
 export interface RoomInfo {
   code: string;
   name: string;
   mode: string;
+  city?: string;
+  /** Listed for everyone; otherwise only people with the code or link get in */
+  open?: boolean;
+  plan?: Plan;
+  match?: MatchState | null;
+  starting?: { plan: Plan; ms: number } | null;
   maxPlayers: number;
   hostId: string;
   count: number;
@@ -37,6 +60,12 @@ export interface RoomListItem {
   mode: string;
   count: number;
   maxPlayers: number;
+  full?: boolean;
+  city?: string;
+  host?: string;
+  people?: string[];
+  playing?: string;
+  open?: boolean;
 }
 
 export interface ChatMessage {
@@ -47,6 +76,8 @@ export interface ChatMessage {
   dist: number;
   clarity: number;
   ts: number;
+  /** Said to the whole room, not just to whoever stands near */
+  room?: boolean;
 }
 
 export const VOICE_RANGE = 45;
@@ -117,7 +148,17 @@ export interface JoinOptions {
   city?: string;
   team?: 'solo' | 'alpha' | 'bravo';
   maxPlayers?: number;
+  open?: boolean;
+  /** Go where the room is playing, rather than to `mode` and `city` */
+  follow?: boolean;
 }
+
+/** Tells two visits of the same browser tab apart from two people, so a reload keeps its score in a match */
+const tabKey = (() => {
+  const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+  try { let k = sessionStorage.getItem('empire.tab'); if (!k) sessionStorage.setItem('empire.tab', (k = fresh())); return k; } catch { return fresh(); }
+})();
+type Msg = Record<string, any>;
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
@@ -134,6 +175,12 @@ export class MultiplayerClient {
   private lastOpts: JoinOptions | null = null;
   private beatAt = 0;
 
+  /** Joining was refused: full, closed or a wrong code */
+  public onRefused: ((message: string) => void) | null = null;
+  /** In a room, the first time and after every reconnect */
+  public onSeated: ((room: RoomInfo, first: boolean) => void) | null = null;
+  /** Everything about squads and matches */
+  public onSquad: ((msg: Msg) => void) | null = null;
   public onAnnouncement: ((text: string) => void) | null = null;
   public onVoice: ((msg: { id: string; name: string; audio: string; x: number; z: number }) => void) | null = null;
   public onAction: ((msg: { id: string; name: string; kind: 'punch' | 'kick'; x: number; z: number }) => void) | null = null;
@@ -141,7 +188,7 @@ export class MultiplayerClient {
   constructor(
     private onPlayersChange: (players: Map<string, RemotePlayer>) => void,
     private onRoomChange: (room: RoomInfo | null, myId: string | null) => void,
-    private onChat: (msg: { id: string; name: string; text: string; x: number; z: number; ts: number }) => void,
+    private onChat: (msg: { id: string; name: string; text: string; x: number; z: number; ts: number; room?: 1 }) => void,
     private onStatus: (connected: boolean) => void,
     private onError: (message: string) => void,
     private onKicked: (reason: string) => void
@@ -150,7 +197,9 @@ export class MultiplayerClient {
     document.addEventListener('visibilitychange', this.wake);
   }
 
-  private wake = () => { this.pulse.wake(); this.beatAt = performance.now(); };
+  private wake = () => { this.pulse.wake(); this.beatAt = performance.now(); if (this.seat) this.say({ type: 'away', on: document.hidden }); };
+
+  say(msg: Msg) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg)); }
 
   /** Connect again at once: to the same room if there was one */
   retryNow = () => {
@@ -231,16 +280,14 @@ export class MultiplayerClient {
       setLink({ mode: 'online', health: 'good', ping: -1, reachable: true });
       this.beat();
       this.pingTimer = window.setInterval(this.beat, 1000);
+      // A room that has emptied opens again when someone returns to it, so joining says what it should be, too
+      const seat = { key: tabKey, name: opts.name, color: opts.color, team: opts.team, roomName: opts.roomName, mode: opts.mode, city: opts.city, maxPlayers: opts.maxPlayers, open: opts.open };
       if (opts.action === 'create') {
         this.ws?.send(
           JSON.stringify({
             type: 'create_room',
             v: 2,
-            name: opts.name,
-            color: opts.color,
-            roomName: opts.roomName,
-            mode: opts.mode,
-            maxPlayers: opts.maxPlayers
+            ...seat
           })
         );
       } else {
@@ -248,8 +295,7 @@ export class MultiplayerClient {
           JSON.stringify({
             type: 'join_room',
             v: 2,
-            name: opts.name,
-            color: opts.color,
+            ...seat,
             code: opts.code
           })
         );
@@ -270,7 +316,7 @@ export class MultiplayerClient {
       }
       if (msg.type === 'welcome') {
         this.myId = msg.id;
-        const room = msg.room as RoomInfo;
+        const room = msg.room as RoomInfo, first = !this.seat;
         this.seat = { code: room.code, opts };
         this.retries = 0;
         this.players.clear();
@@ -283,8 +329,15 @@ export class MultiplayerClient {
         const u = new URL(window.location.href);
         u.searchParams.set('room', room.code);
         window.history.replaceState({}, '', u.toString());
+        if (document.hidden) this.say({ type: 'away', on: true });
+        this.onSeated?.(room, first);
       } else if (msg.type === 'room_update') {
         const room = msg.room as RoomInfo;
+        for (const p of room.players) {
+          const have = this.players.get(p.id);
+          if (have) Object.assign(have, { name: p.name, team: p.team, ready: p.ready, place: p.place, playing: p.playing, muted: p.muted });
+        }
+        this.onPlayersChange(new Map(this.players));
         this.onRoomChange(room, this.myId);
       } else if (msg.type === 'player_join') {
         const p = msg.player as RemotePlayer;
@@ -295,11 +348,11 @@ export class MultiplayerClient {
       } else if (msg.type === 'moves') {
         // Where people are is read straight from these objects every frame; the page itself is only told about changes it shows
         let changed = false;
-        for (const [id, x, y, z, yaw, speed, mounted] of msg.p as [string, number, number, number, number, number, number][]) {
+        for (const [id, x, y, z, yaw, speed, mounted, ...arena] of msg.p as [string, number, number, number, number, number, number, ...number[]][]) {
           const p = id === this.myId ? undefined : this.players.get(id);
           if (!p) continue;
           if (p.mounted !== !!mounted) changed = true;
-          Object.assign(p, { x, y, z, yaw, speed, mounted: !!mounted });
+          Object.assign(p, { x, y, z, yaw, speed, mounted: !!mounted, arena: arena.length === 4 ? arena : undefined });
           addSpot((p.track ??= []), { t: performance.now(), x, y, z, yaw });
         }
         if (changed) this.onPlayersChange(new Map(this.players));
@@ -329,11 +382,12 @@ export class MultiplayerClient {
       } else if (msg.type === 'action') {
         this.onAction?.(msg);
       } else if (msg.type === 'error') {
-        this.onError(String(msg.message || 'Room error'));
+        if (msg.join && this.onRefused) { this.lastOpts = this.seat = null; this.onRefused(String(msg.message)); }
+        else this.onError(String(msg.message || 'Room error'));
       } else if (msg.type === 'kicked') {
         this.seat = null;
         this.onKicked(String(msg.reason || 'Removed from room'));
-      }
+      } else this.onSquad?.(msg);
     };
 
     this.ws.onerror = () => {
@@ -352,13 +406,13 @@ export class MultiplayerClient {
     };
   }
 
-  sendMove(x: number, y: number, z: number, yaw: number, speed: number, mounted: boolean) {
+  sendMove(x: number, y: number, z: number, yaw: number, speed: number, mounted: boolean, a?: [number, number, number, number]) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
     if (now - this.lastSend < 50) return; // 20 Hz ultra-smooth multiplayer sync
     // On a slow line old positions would queue up and arrive late; skipping them keeps the newest one fresh
     if (this.ws.bufferedAmount > 8192) return;
-    const raw = JSON.stringify({ type: 'move', x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2), yaw: +yaw.toFixed(3), speed: +speed.toFixed(1), mounted });
+    const raw = JSON.stringify({ type: 'move', x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2), yaw: +yaw.toFixed(3), speed: +speed.toFixed(1), mounted, a });
     // Standing still needs no messages
     if (raw === this.lastMove && now - this.lastSend < 2000) return;
     this.lastMove = raw;
@@ -366,9 +420,8 @@ export class MultiplayerClient {
     this.ws.send(raw);
   }
 
-  sendChat(text: string) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: 'chat', text }));
+  sendChat(text: string, room = false) {
+    this.say({ type: 'chat', text, room });
   }
 
   sendVoice(audioDataUrl: string) {

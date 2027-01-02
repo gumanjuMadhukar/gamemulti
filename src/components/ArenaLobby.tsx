@@ -1,7 +1,8 @@
-import { shareUrl } from '../net/server';
-import { useEffect, useState } from 'react';
+import { invite, MODE_NAMES } from '../net/rooms';
+import { useEffect, useRef, useState } from 'react';
+import { Icon } from './Icon';
 import { BATTLE_MAP_THEMES, BattleMapId } from '../data/battleMaps';
-import { RemotePlayer } from '../net/multiplayer';
+import type { Plan, RoomInfo } from '../net/multiplayer';
 import { DownloadProgress, ManifestChunk, MatchMode, PlayerProfile, TeamSize } from '../types';
 import { downloadAndCacheChunk, fetchManifest, getCachedChunkIds } from '../utils/assetManager';
 import { ARENA_WEAPONS, arenaState, TeamId } from '../utils/arenaState';
@@ -11,11 +12,17 @@ import { ControlsGuideModal } from './ControlsGuideModal';
 export function ArenaLobby({
   profile,
   playerName,
-  roomCode,
+  room,
+  myId,
   mpOnline,
   team,
-  remotePlayers,
   onPickTeam,
+  onOpenRooms,
+  onSquadStart,
+  onStopStart,
+  onReady,
+  onPlan,
+  onEnterMatch,
   onOpenLoadout,
   onOpenSeasons,
   onOpenSettings,
@@ -28,10 +35,18 @@ export function ArenaLobby({
 }: {
   profile: PlayerProfile;
   playerName: string;
-  roomCode: string;
+  room: RoomInfo | null;
+  myId: string | null;
   mpOnline: boolean;
   team: TeamId;
-  remotePlayers: Map<string, RemotePlayer>;
+  onOpenRooms: () => void;
+  /** The host starts for everyone in the room; `now` skips what is left of the countdown */
+  onSquadStart: (plan: Plan, now?: boolean) => void;
+  onStopStart: () => void;
+  onReady: (on: boolean) => void;
+  /** The host chose something else, which the others can see */
+  onPlan: (plan: Plan) => void;
+  onEnterMatch: () => void;
   onPickTeam: (t: TeamId) => void;
   onOpenLoadout: () => void;
   onOpenSeasons: () => void;
@@ -43,9 +58,9 @@ export function ArenaLobby({
   onStart: (opts: { matchMode: MatchMode; teamSize: TeamSize; mapId: string }) => void;
   onExit: () => void;
 }) {
-  const [matchMode, setMatchMode] = useState<MatchMode>('tdm');
-  const [teamSize, setTeamSize] = useState<TeamSize>('squad');
-  const [mapId, setMapId] = useState('bhaktapur');
+  const [matchMode, setMatchMode] = useState<MatchMode>(room?.plan?.mode ?? 'tdm');
+  const [teamSize, setTeamSize] = useState<TeamSize>(room?.plan?.size ?? 'squad');
+  const [mapId, setMapId] = useState(room?.plan?.map ?? 'bhaktapur');
   const [weapon, setWeapon] = useState(arenaState.weaponIdx);
   const [botsOn, setBotsOn] = useState(arenaState.botsEnabled);
   const [chunks, setChunks] = useState<ManifestChunk[]>([]);
@@ -53,12 +68,45 @@ export function ArenaLobby({
   const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
   const [matching, setMatching] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState('');
   const [showKeys, setShowKeys] = useState(false);
   const [showMail, setShowMail] = useState(false);
 
   const tier = rankTierOf(profile.rankPoints);
-  const link = shareUrl(roomCode || 'SOLO');
+  const roomCode = room?.code ?? 'SOLO';
+  const people = room?.players ?? [];
+  const me = people.find((p) => p.id === myId);
+  const squad = mpOnline && people.length > 1;
+  const isHost = !squad || room?.hostId === myId;
+  const host = people.find((p) => p.id === room?.hostId);
+  // Ranked, and every player for themselves, are played against bots only
+  const together = mpOnline && matchMode !== 'ranked' && (squad || (matchMode !== 'classic' && !(matchMode === 'arcade' && teamSize === 'solo')));
+  const plan: Plan = { mode: matchMode === 'ranked' ? 'tdm' : matchMode, map: mapId, size: teamSize, level: room?.plan?.level ?? 'normal', bots: botsOn };
+  const running = mpOnline && room?.match ? room.match : null;
+  const startsAt = useRef(0);
+  const starting = mpOnline ? room?.starting : null;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!starting) return;
+    startsAt.current = performance.now() + starting.ms;
+    const id = window.setInterval(() => tick((n) => n + 1), 250);
+    return () => window.clearInterval(id);
+  }, [starting]);
+  // The others see what the host is choosing, and follow a new host's choice from there
+  const told = useRef('');
+  const planText = JSON.stringify(plan);
+  useEffect(() => {
+    if (!squad || !isHost || matchMode === 'ranked' || planText === told.current) return;
+    told.current = planText;
+    const p = room?.plan;
+    if (!p || p.mode !== plan.mode || p.map !== plan.map || p.size !== plan.size || p.bots !== plan.bots) onPlan(plan);
+  });
+  const theirs = squad && !isHost ? JSON.stringify(room?.plan) : '';
+  useEffect(() => {
+    if (!theirs) return;
+    const p = JSON.parse(theirs) as Plan;
+    setMatchMode(p.mode); setTeamSize(p.size); setMapId(p.map); setBotsOn(p.bots);
+  }, [theirs]);
 
   useEffect(() => {
     let alive = true;
@@ -108,12 +156,11 @@ export function ArenaLobby({
   }));
   const selectedTheme = BATTLE_MAP_THEMES[(mapId in BATTLE_MAP_THEMES ? mapId : 'bhaktapur') as BattleMapId];
   const isMapReady = true;
-  const copyLink = () => {
-    navigator.clipboard?.writeText(link).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    }).catch(() => {});
+  const share = async () => {
+    setCopied(await invite(roomCode, playerName));
+    window.setTimeout(() => setCopied(''), 2200);
   };
+  const waiting = squad ? people.filter((p) => p.id !== room?.hostId && !p.ready).length : 0;
 
   return (
     <div className="pubg-lobby">
@@ -140,7 +187,7 @@ export function ArenaLobby({
           <button type="button" onClick={() => onOpenStore?.()} style={{ background: 'rgba(249,115,22,0.28)', borderColor: '#f97316' }}>Store</button>
           <button type="button" onClick={() => setShowMail(true)}>Mail</button>
           <button type="button" onClick={() => setShowKeys(true)}>Keys [F10]</button>
-          <button type="button" onClick={copyLink}>{copied ? 'Copied!' : roomCode || 'SOLO'}</button>
+          {mpOnline && <button type="button" onClick={share} title="Invite friends">{copied || roomCode}</button>}
           <button type="button" onClick={onOpenSettings}>Settings</button>
           {onOpenAdmin && <button type="button" onClick={onOpenAdmin}>Admin</button>}
           <button type="button" onClick={onExit}>City</button>
@@ -157,9 +204,13 @@ export function ArenaLobby({
           <b>SEASONS</b>
           <small>Rank &amp; History</small>
         </button>
+        <button type="button" className="pl-rooms" onClick={onOpenRooms}>
+          <b>ROOMS</b>
+          <small>Find, join, create</small>
+        </button>
         <button type="button" onClick={onOpenRoom}>
-          <b>SQUAD ({remotePlayers.size + 1})</b>
-          <small>{mpOnline ? 'Online WS' : 'Local / Bots'}</small>
+          <b>SQUAD ({Math.max(1, people.length)})</b>
+          <small>{mpOnline ? 'Chat and invite' : 'Offline, with bots'}</small>
         </button>
         <button type="button" onClick={() => onLaunchCityMode?.('Classic Battle')}>
           <b>CLASSIC</b>
@@ -190,17 +241,36 @@ export function ArenaLobby({
       <aside className="pl-right-strip">
         <small>PRIMARY LOADOUT</small>
         {ARENA_WEAPONS.filter((w) => w.id !== 'knife').map((w, i) => (
-          <button key={w.id} type="button" className={weapon === i ? 'active' : ''} onClick={() => setWeapon(i)}>
+          <button key={w.id} type="button" className={weapon === i ? 'active' : ''} onClick={() => { setWeapon(i); arenaState.weaponIdx = i; }}>
             <kbd>{w.key}</kbd> {w.label}
           </button>
         ))}
-        <button type="button" className="pl-bot-toggle" onClick={() => { setBotsOn((v) => !v); arenaState.botsEnabled = !botsOn; }}>
+        <button type="button" className="pl-bot-toggle" disabled={!isHost} onClick={() => { setBotsOn((v) => !v); arenaState.botsEnabled = !botsOn; }}>
           Bots: {botsOn ? 'ON' : 'OFF'}
         </button>
         <small style={{ marginTop: 8 }}>QUICK LAUNCH VEHICLE</small>
         <button type="button" onClick={() => onLaunchCityMode?.('Vice City')}>Drive Car · Vice</button>
         <button type="button" onClick={() => onLaunchCityMode?.('Helicopter')}>Fly Plane / Heli</button>
       </aside>
+
+      {mpOnline && room && (
+        <section className="pl-squad" aria-label="Your squad">
+          <header>
+            <div><b>{room.name}</b><small>{roomCode} · {room.open === false ? 'Private' : 'Public'} · {people.length}/{room.maxPlayers}</small></div>
+            <button type="button" onClick={share}>{copied || 'Invite'}</button>
+          </header>
+          <ul>
+            {people.slice(0, 8).map((p) => (
+              <li key={p.id} className={p.team === 'bravo' ? 'b' : 'a'}>
+                <i>{p.name.slice(0, 2).toUpperCase()}</i>
+                <span>{p.id === room.hostId && <Icon name="crown" size={11} />}{p.id === myId ? 'You' : p.name}</span>
+                <small>{p.playing ? 'In the match' : p.id === room.hostId ? 'Host' : p.ready ? 'Ready' : p.place && p.place !== 'lobby' && p.id !== myId ? 'Elsewhere' : 'Not ready'}</small>
+              </li>
+            ))}
+            {people.length > 8 && <li><i>+{people.length - 8}</i><span>more</span></li>}
+          </ul>
+        </section>
+      )}
 
       {/* Subtle Bottom-Center Live Showcase Badge */}
       <div className="pl-showcase-tag">
@@ -212,7 +282,7 @@ export function ArenaLobby({
       <section className="pl-bottom-left">
         <div className="pl-mode-row" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
           {(['tdm', 'classic', 'ranked', 'arcade'] as MatchMode[]).map((m) => (
-            <button key={m} type="button" className={matchMode === m ? 'active' : ''} onClick={() => {
+            <button key={m} type="button" disabled={!isHost} className={matchMode === m ? 'active' : ''} onClick={() => {
               setMatchMode(m);
               if (m === 'tdm') setTeamSize('squad');
             }}>
@@ -221,7 +291,13 @@ export function ArenaLobby({
           ))}
         </div>
         <div style={{ fontSize: 10, color: '#fbbf24', letterSpacing: '0.03em', padding: '0 2px' }}>
-          {matchMode === 'tdm'
+          {squad && matchMode === 'ranked'
+            ? 'Ranked is played alone. Choose another mode to play with your squad.'
+            : squad && matchMode === 'classic'
+            ? 'Together: 40 players online, last team standing, same team as your room'
+            : together && matchMode === 'arcade'
+            ? 'RULES: Alpha against Bravo · First to 40 kills · Buy Menu [B]'
+            : matchMode === 'tdm'
             ? 'RULES: 4v4 Teams · First to 40 kills · 2.5s Respawn · 3.5s Spawn Shield'
             : matchMode === 'arcade'
               ? 'RULES: Round Bomb Plant/Defuse · Respawns Active · Buy Menu [B]'
@@ -230,7 +306,7 @@ export function ArenaLobby({
 
         <div className="pl-size-row">
           {(['solo', 'duo', 'squad'] as TeamSize[]).map((s) => (
-            <button key={s} type="button" className={teamSize === s ? 'active' : ''} onClick={() => setTeamSize(s)}>
+            <button key={s} type="button" disabled={!isHost} className={teamSize === s ? 'active' : ''} onClick={() => setTeamSize(s)}>
               {s.toUpperCase()}
             </button>
           ))}
@@ -243,7 +319,7 @@ export function ArenaLobby({
             const kb = chunk ? Math.max(1, Math.round(chunk.sizeBytes / 1024)) : 0;
             return (
               <div key={theme.id} className={`pl-map-item ${mapId === theme.id ? 'selected' : ''}`}>
-                <button type="button" className="pl-map-pick" onClick={() => setMapId(theme.id)}>
+                <button type="button" className="pl-map-pick" disabled={!isHost} onClick={() => setMapId(theme.id)}>
                   <b>{theme.name}</b>
                   <small>{theme.styleTag}</small>
                 </button>
@@ -272,7 +348,25 @@ export function ArenaLobby({
         </div>
 
         <div className="pl-start-row">
-          {matching ? (
+          {running ? (
+            <button type="button" className="pl-start" onClick={onEnterMatch}>
+              JOIN MATCH<small>{MODE_NAMES[running.mode]} · {running.alpha}:{running.bravo}</small>
+            </button>
+          ) : starting ? (
+            <>
+              <button type="button" className="pl-start" disabled={!isHost} onClick={() => onSquadStart(plan, true)}>
+                {isHost ? 'DEPLOY' : 'STARTING'} ({Math.max(0, Math.ceil((startsAt.current - performance.now()) / 1000))}s)
+              </button>
+              {isHost && <button type="button" className="pl-cancel" onClick={onStopStart}>CANCEL</button>}
+            </>
+          ) : squad && !isHost && !matching ? (
+            <>
+              <button type="button" className={`pl-start ready${me?.ready ? ' on' : ''}`} aria-pressed={!!me?.ready} onClick={() => onReady(!me?.ready)}>
+                {me?.ready ? 'READY ✓' : 'READY'}<small>{me?.ready ? `Waiting for ${host?.name ?? 'the host'} to start` : `${host?.name ?? 'The host'} starts the match`}</small>
+              </button>
+              <button type="button" className="pl-alone" onClick={() => setMatching(true)}>Play alone</button>
+            </>
+          ) : matching ? (
             <>
               <button type="button" className="pl-start" onClick={() => { arenaState.weaponIdx = weapon; arenaState.botsEnabled = botsOn; onStart({ matchMode, teamSize, mapId }); }}>
                 DEPLOY ({countdown}s)
@@ -284,9 +378,9 @@ export function ArenaLobby({
               type="button"
               className="pl-start"
               disabled={!isMapReady}
-              onClick={() => setMatching(true)}
+              onClick={() => { if (together) { arenaState.weaponIdx = weapon; onSquadStart(plan); } else setMatching(true); }}
             >
-              {isMapReady ? 'START' : 'DOWNLOAD MAP FIRST'}
+              {squad && together ? 'START FOR ALL' : 'START'}{squad && together && <small>{waiting ? `${waiting} not ready yet` : 'Everyone is ready'}</small>}
             </button>
           )}
         </div>
