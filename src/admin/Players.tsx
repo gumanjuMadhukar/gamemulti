@@ -30,18 +30,18 @@ export function Players({ isAdmin }: PageProps) {
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setPage(1); };
   return (
     <>
-      <div className="ad-filters">
+      <div className="mgr-filters">
         <Search placeholder={isAdmin ? 'Name, email or ID' : 'Name or ID'} onSearch={reset(setQ)} />
         <Choice label="Show" value={filter} onChange={reset(setFilter)} options={[['', 'All players'], ['paying', 'Paying'], ['banned', 'Suspended'], ['staff', 'Staff']]} />
         <Choice label="Sort by" value={sort} onChange={reset(setSort)} options={[['newest', 'Newest first'], ['seen', 'Last seen'], ['rank', 'Highest rank'], ['uc', 'Most UC']]} />
       </div>
       <LoadState error={error} loading={loading} empty={!data} />
       {data && (
-        <div className={loading ? 'ad-dim' : ''}>
+        <div className={loading ? 'mgr-dim' : ''}>
           <Table empty="No players match." head={['Player', 'Status', 'Rank', 'UC', 'BP', 'Matches', 'Last sign-in']} rows={data.users.map((u) => {
             const [tone, text] = standing(u);
             return { key: u.id, onOpen: () => setOpen(u.id), cells: [
-              <button type="button" className="link"><b>{u.username}</b>{u.role !== 'player' && <em className="ad-tag">{u.role}</em>}<small>{u.email}</small></button>,
+              <button type="button" className="link"><b>{u.username}</b>{u.role !== 'player' && <em className="mgr-tag">{u.role}</em>}<small>{u.email}</small></button>,
               <Status tone={tone}>{text}</Status>, <>{u.rank_tier}<small>{num(u.rank_points ?? 0)} points</small></>, num(u.uc_credits ?? 0), num(u.bp_cash ?? 0), num(u.total_matches ?? 0), ago(u.last_login_at)
             ] };
           })} />
@@ -109,25 +109,25 @@ function PlayerModal({ id, isAdmin, onClose }: { id: number; isAdmin: boolean; o
       <LoadState error={error} loading={loading} empty={!data} />
       {data && u && (
         <>
-          <p className="ad-facts">
+          <p className="mgr-facts">
             <Status tone={standing(u)[0]}>{standing(u)[1]}</Status>
             <span>{u.email}</span><span>{title(u.role)}</span><span>Joined {when(u.created_at)}</span><span>Signed in on {data.sessions} {data.sessions === 1 ? 'device' : 'devices'}</span>
           </p>
-          {suspended(u) && <p className="ad-note">Reason: {u.ban_reason || 'none given'}</p>}
-          {shown && <p className="ad-note">Temporary password, shown only once: <code>{shown}</code> Send it privately and ask them to contact you if it does not work.</p>}
-          <div className="ad-actions">
+          {suspended(u) && <p className="mgr-note">Reason: {u.ban_reason || 'none given'}</p>}
+          {shown && <p className="mgr-note">Temporary password, shown only once: <code>{shown}</code> Send it privately and ask them to contact you if it does not work.</p>}
+          <div className="mgr-actions">
             {canModerate && (suspended(u)
               ? <button type="button" className="primary" onClick={() => setAsk({ title: `Lift suspension of ${u.username}`, submit: 'Lift suspension', run: async () => { await post('ban', { banStatus: 'active' }); return 'Suspension lifted.'; } })}>Lift suspension</button>
               : <button type="button" onClick={() => setAsk(suspend())}>Suspend</button>)}
             {canModerate && <button type="button" onClick={() => setAsk({ title: `Sign ${u.username} out`, text: 'Ends every session. They can sign in again straight away.', submit: 'Sign out everywhere', run: async () => { await post('end_sessions'); return 'Signed out everywhere.'; } })}>Sign out</button>}
             {isAdmin && <><button type="button" onClick={() => setAsk(balance())}>Change balance</button><button type="button" disabled={!store.data} onClick={() => setAsk(grant())}>Give item</button><button type="button" onClick={() => setAsk(role())}>Change role</button><button type="button" onClick={() => setAsk(password())}>Reset password</button><button type="button" className="danger" onClick={() => setAsk(remove())}>Delete</button></>}
           </div>
-          <div className="ad-tiles small">
-            {[['Level', u.level], ['UC', u.uc_credits], ['BP', u.bp_cash], ['Matches', u.total_matches], ['Wins', u.total_wins], ['Kills', u.total_kills]].map(([l, v]) => <div key={l} className="ad-tile"><small>{l}</small><b>{num(v ?? 0)}</b></div>)}
+          <div className="mgr-tiles small">
+            {[['Level', u.level], ['UC', u.uc_credits], ['BP', u.bp_cash], ['Matches', u.total_matches], ['Wins', u.total_wins], ['Kills', u.total_kills]].map(([l, v]) => <div key={l} className="mgr-tile"><small>{l}</small><b>{num(v ?? 0)}</b></div>)}
           </div>
           {isAdmin && <Panel title="Money and currency"><Table empty="Nothing yet." head={['When', 'What', 'Amount', 'UC', 'BP', 'Status']} rows={data.ledger.map((t) => ({ key: t.id, cells: [when(t.created_at), <>{METHOD[t.provider] || title(t.provider)}{t.note && <small>{t.note}</small>}</>, Number(t.amount) ? money(t.amount, t.currency) : '–', num(t.uc_delta), num(t.bp_delta), title(t.status)] }))} /></Panel>}
           <Panel title="Recent matches"><Table empty="No matches yet." head={['When', 'Mode', 'Map', 'Place', 'Kills', 'Damage']} rows={data.matches.map((m, i) => ({ key: i, cells: [when(m.played_at), title(m.mode), title(m.map_id), `${m.placement} of ${m.total_players}`, m.kills, num(m.damage)] }))} /></Panel>
-          <Panel title="Items"><ul className="ad-chips">{data.inventory.map((i) => <li key={i.item_id}>{i.name || i.item_id}{isAdmin && <button type="button" aria-label={`Remove ${i.name || i.item_id}`} onClick={() => setAsk({ title: `Remove ${i.name || i.item_id}`, text: 'The player loses this item without a refund.', submit: 'Remove item', danger: true, run: async () => { await post('remove_item', { itemId: i.item_id }); return 'Item removed.'; } })}>✕</button>}</li>)}</ul></Panel>
+          <Panel title="Items"><ul className="mgr-chips">{data.inventory.map((i) => <li key={i.item_id}>{i.name || i.item_id}{isAdmin && <button type="button" aria-label={`Remove ${i.name || i.item_id}`} onClick={() => setAsk({ title: `Remove ${i.name || i.item_id}`, text: 'The player loses this item without a refund.', submit: 'Remove item', danger: true, run: async () => { await post('remove_item', { itemId: i.item_id }); return 'Item removed.'; } })}>✕</button>}</li>)}</ul></Panel>
         </>
       )}
       {ask && <AskDialog ask={ask} onDone={(changed) => { setAsk(null); if (changed) reload(); }} />}

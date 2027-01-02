@@ -42,12 +42,12 @@ export function Releases({ isAdmin, go }: PageProps) {
       <Panel title="Deploys to the live site" side={isAdmin && d && (d.canDeploy ? <button type="button" className="primary" disabled={running} onClick={() => setAsk(deploy())}>{running ? 'Deploy running' : 'Deploy newest'}</button> : <button type="button" onClick={() => go('connections')}>Connect GitHub to deploy from here</button>)}>
         <LoadState error={deploys.error} loading={deploys.loading} empty={!d} />
         {d && <>
-          <p className="ad-note">{d.live ? <>Live now: <b>{d.live.commit}</b>, built {ago(d.live.builtAt)}. This page is running <b>{__BUILD_ID__}</b>.</> : 'The live site has no build record yet, so this page cannot tell which version is live. The next deploy adds it.'}</p>
-          {d.problem && <p className="ad-note bad">{d.problem}</p>}
+          <p className="mgr-note">{d.live ? <>Live now: <b>{d.live.commit}</b>, built {ago(d.live.builtAt)}. This page is running <b>{__BUILD_ID__}</b>.</> : 'The live site has no build record yet, so this page cannot tell which version is live. The next deploy adds it.'}</p>
+          {d.problem && <p className="mgr-note bad">{d.problem}</p>}
           <Table empty="No deploys found." head={['Version', 'Status', 'Started', 'Took', '']} rows={d.runs.map((r) => ({ key: r.id, cells: [
             <><b>{r.title}</b><small>{r.commit} · {r.event === 'push' ? 'pushed' : 'started by hand'}</small></>, <Status tone={state(r)[0]}>{state(r)[1]}</Status>, when(r.startedAt),
             r.status === 'completed' ? span((Date.parse(r.updatedAt) - Date.parse(r.startedAt)) / 1000).replace('0 min', 'under 1 min') : '–',
-            <span className="ad-row-actions"><a href={r.url} target="_blank" rel="noreferrer">Log</a>{d.canDeploy && good.includes(r) && d.live?.commit !== r.commit && <button type="button" disabled={running} onClick={() => setAsk(deploy(r))}>Go back to this</button>}</span>
+            <span className="mgr-row-actions"><a href={r.url} target="_blank" rel="noreferrer">Log</a>{d.canDeploy && good.includes(r) && d.live?.commit !== r.commit && <button type="button" disabled={running} onClick={() => setAsk(deploy(r))}>Go back to this</button>}</span>
           ] }))} />
         </>}
       </Panel>

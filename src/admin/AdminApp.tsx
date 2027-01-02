@@ -43,7 +43,7 @@ export default function AdminApp() {
     return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('admin:signed-out', onOut); };
   }, []);
 
-  if (me === undefined) return <main className="ad-gate"><p className="ad-note">Checking your sign-in…</p></main>;
+  if (me === undefined) return <main className="mgr-gate"><p className="mgr-note">Checking your sign-in…</p></main>;
   if (!me || !isStaff(me)) return <SignIn me={me} onSignedIn={setMe} />;
 
   const isAdmin = me.role === 'admin';
@@ -52,11 +52,11 @@ export default function AdminApp() {
   const Page = PAGES[current][1] as FC<PageProps>;
   return (
     <ToastHost>
-      <div className="ad-shell">
+      <div className="mgr-shell">
         <nav aria-label="Admin sections">
-          <p className="ad-brand">Empire Rule<small>Admin</small></p>
+          <p className="mgr-brand">Empire Rule<small>Admin</small></p>
           <ul>{(Object.keys(PAGES) as PageId[]).filter(allowed).map((id) => <li key={id}><a href={`#${id}`} aria-current={id === current ? 'page' : undefined}>{PAGES[id][0]}</a></li>)}</ul>
-          <div className="ad-me"><b>{me.username}</b><small>{isAdmin ? 'Admin' : 'Moderator'}</small><a href="/">Open game</a><button type="button" onClick={async () => { await logoutAccount(); setMe(null); }}>Sign out</button></div>
+          <div className="mgr-me"><b>{me.username}</b><small>{isAdmin ? 'Admin' : 'Moderator'}</small><a href="/">Open game</a><button type="button" onClick={async () => { await logoutAccount(); setMe(null); }}>Sign out</button></div>
         </nav>
         <main>
           <h1>{PAGES[current][0]}</h1>
@@ -82,12 +82,12 @@ function SignIn({ me, onSignedIn }: { me: PlayerProfile | null; onSignedIn: (p: 
     else onSignedIn(r.profile);
   };
   return (
-    <main className="ad-gate">
-      <form className="ad-form ad-panel" onSubmit={submit}>
+    <main className="mgr-gate">
+      <form className="mgr-form mgr-panel" onSubmit={submit}>
         <h1>Empire Rule admin</h1>
-        <label className="ad-field"><span>Email</span><input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-        <label className="ad-field"><span>Password</span><input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-        {error && <p className="ad-note bad" role="alert">{error}</p>}
+        <label className="mgr-field"><span>Email</span><input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+        <label className="mgr-field"><span>Password</span><input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        {error && <p className="mgr-note bad" role="alert">{error}</p>}
         <footer><a href="/">Back to the game</a><button type="submit" className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button></footer>
       </form>
     </main>

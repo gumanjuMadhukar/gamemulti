@@ -17,7 +17,7 @@ export function Activity() {
   const { data, error, loading } = useLoad<{ rows: Row[]; total: number; per: number }>(`audit.php?q=${encodeURIComponent(q)}&page=${page}`);
   return (
     <>
-      <div className="ad-filters"><Search placeholder="Staff member, action or target" onSearch={(v) => { setQ(v); setPage(1); }} /></div>
+      <div className="mgr-filters"><Search placeholder="Staff member, action or target" onSearch={(v) => { setQ(v); setPage(1); }} /></div>
       <LoadState error={error} loading={loading} empty={!data} />
       {data && <><Table empty="Nothing recorded yet." head={['When', 'Who', 'Did', 'To', 'Details']} rows={data.rows.map((r) => ({ key: r.id, cells: [when(r.created_at), <b>{r.admin}</b>, title(r.action), <>{r.target_id}<small>{title(r.target_type)}</small></>, details(r.details_json)] }))} /><Pager page={page} per={data.per} total={data.total} onPage={setPage} /></>}
     </>

@@ -19,7 +19,7 @@ export function ToastHost({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={(text, bad = false) => setToast({ text, bad, id: Date.now() })}>
       {children}
-      <div ref={host} className="ad-toast-host" role="status">{toast && <div key={toast.id} className={`ad-toast ${toast.bad ? 'bad' : ''}`}>{toast.text}</div>}</div>
+      <div ref={host} className="mgr-toast-host" role="status">{toast && <div key={toast.id} className={`mgr-toast ${toast.bad ? 'bad' : ''}`}>{toast.text}</div>}</div>
     </ToastContext.Provider>
   );
 }
@@ -27,8 +27,8 @@ export function ToastHost({ children }: { children: ReactNode }) {
 // ---- Layout
 export function Panel({ title, side, children }: { title?: ReactNode; side?: ReactNode; children: ReactNode }) {
   return (
-    <section className="ad-panel">
-      {(title || side) && <header><h2>{title}</h2><div className="ad-side">{side}</div></header>}
+    <section className="mgr-panel">
+      {(title || side) && <header><h2>{title}</h2><div className="mgr-side">{side}</div></header>}
       {children}
     </section>
   );
@@ -36,15 +36,15 @@ export function Panel({ title, side, children }: { title?: ReactNode; side?: Rea
 
 /** Shown in place of content while a page has nothing to display yet, or above it after a failed refresh. */
 export function LoadState({ error, loading, empty }: { error: ApiError | null; loading: boolean; empty: boolean }) {
-  if (error) return <p className="ad-note bad" role="alert">{error.message}</p>;
-  if (loading && empty) return <p className="ad-note">Loading…</p>;
+  if (error) return <p className="mgr-note bad" role="alert">{error.message}</p>;
+  if (loading && empty) return <p className="mgr-note">Loading…</p>;
   return null;
 }
 
 export type Tone = 'good' | 'warn' | 'bad' | 'idle';
 const MARK: Record<Tone, string> = { good: '●', warn: '▲', bad: '■', idle: '○' };
 /** State is always said in words; the shape and colour only make it quicker to spot. */
-export const Status = ({ tone, children }: { tone: Tone; children: ReactNode }) => <span className={`ad-status ${tone}`}><i aria-hidden="true">{MARK[tone]}</i>{children}</span>;
+export const Status = ({ tone, children }: { tone: Tone; children: ReactNode }) => <span className={`mgr-status ${tone}`}><i aria-hidden="true">{MARK[tone]}</i>{children}</span>;
 
 export function Tile({ label, value, change, note }: { label: string; value: ReactNode; change?: { now: number; before: number }; note?: string }) {
   let delta: ReactNode = null;
@@ -52,14 +52,14 @@ export function Tile({ label, value, change, note }: { label: string; value: Rea
     const pct = Math.round(((change.now - change.before) / change.before) * 100);
     delta = <span className={pct > 0 ? 'up' : pct < 0 ? 'down' : ''}>{pct > 0 ? '▲' : pct < 0 ? '▼' : ''} {Math.abs(pct)}% <em>vs previous period</em></span>;
   }
-  return <div className="ad-tile"><small>{label}</small><b>{value}</b>{delta || (note && <span>{note}</span>)}</div>;
+  return <div className="mgr-tile"><small>{label}</small><b>{value}</b>{delta || (note && <span>{note}</span>)}</div>;
 }
 
 export function Table({ head, rows, empty }: { head: ReactNode[]; rows: { key: string | number; cells: ReactNode[]; onOpen?: () => void }[]; empty: string }) {
-  if (!rows.length) return <p className="ad-note">{empty}</p>;
+  if (!rows.length) return <p className="mgr-note">{empty}</p>;
   return (
-    <div className="ad-scroll">
-      <table className="ad-table">
+    <div className="mgr-scroll">
+      <table className="mgr-table">
         <thead><tr>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
         <tbody>
           {rows.map((r) => (
@@ -74,7 +74,7 @@ export function Table({ head, rows, empty }: { head: ReactNode[]; rows: { key: s
 export function Pager({ page, per, total, onPage }: { page: number; per: number; total: number; onPage: (p: number) => void }) {
   const last = Math.max(1, Math.ceil(total / per));
   return (
-    <div className="ad-pager">
+    <div className="mgr-pager">
       <span>{num(total)} {total === 1 ? 'result' : 'results'}</span>
       {last > 1 && <><button type="button" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button><span>Page {page} of {last}</span><button type="button" disabled={page >= last} onClick={() => onPage(page + 1)}>Next</button></>}
     </div>
@@ -105,9 +105,9 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   const id = useId();
   useEffect(() => { ref.current?.showModal(); }, []);
   return (
-    <dialog ref={ref} className={`ad-modal ${wide ? 'wide' : ''}`} aria-labelledby={id} onClose={onClose} onMouseDown={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
+    <dialog ref={ref} className={`mgr-modal ${wide ? 'wide' : ''}`} aria-labelledby={id} onClose={onClose} onMouseDown={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
       <header><h2 id={id}>{title}</h2><button type="button" className="quiet" aria-label="Close" onClick={() => ref.current?.close()}>✕</button></header>
-      <div className="ad-modal-body">{children}</div>
+      <div className="mgr-modal-body">{children}</div>
     </dialog>
   );
 }
@@ -146,10 +146,10 @@ export function AskDialog({ ask, onDone }: { ask: Ask; onDone: (changed: boolean
   };
   return (
     <Modal title={ask.title} onClose={() => onDone(false)}>
-      <form onSubmit={submit} className="ad-form">
-        {ask.text && <div className="ad-text">{ask.text}</div>}
+      <form onSubmit={submit} className="mgr-form">
+        {ask.text && <div className="mgr-text">{ask.text}</div>}
         {(ask.fields || []).map((f) => <FieldInput key={f.name} f={f} value={v[f.name]} onChange={(x) => setV((p) => ({ ...p, [f.name]: x }))} />)}
-        {error && <p className="ad-note bad" role="alert">{error}</p>}
+        {error && <p className="mgr-note bad" role="alert">{error}</p>}
         <footer>
           <button type="button" className="quiet" onClick={() => onDone(false)}>Cancel</button>
           <button type="submit" className={ask.danger ? 'danger' : 'primary'} disabled={busy}>{busy ? 'Working…' : ask.submit}</button>
@@ -161,9 +161,9 @@ export function AskDialog({ ask, onDone }: { ask: Ask; onDone: (changed: boolean
 
 export function FieldInput({ f, value, onChange }: { f: Field; value: string | boolean; onChange: (v: string | boolean) => void }) {
   const common = { required: f.required, readOnly: f.readOnly };
-  if (f.type === 'checkbox') return <label className="ad-check"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /><span>{f.label}{f.help && <small>{f.help}</small>}</span></label>;
+  if (f.type === 'checkbox') return <label className="mgr-check"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /><span>{f.label}{f.help && <small>{f.help}</small>}</span></label>;
   return (
-    <label className="ad-field">
+    <label className="mgr-field">
       <span>{f.label}</span>
       {f.type === 'textarea' ? <textarea rows={4} {...common} value={String(value)} onChange={(e) => onChange(e.target.value)} />
         : f.type === 'select' ? <select value={String(value)} onChange={(e) => onChange(e.target.value)}>{f.options!.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
@@ -194,7 +194,7 @@ export function DailyChart({ label, dates, values, format = num }: { label: stri
   const compact = (n: number) => (n >= 10000 ? `${n / 1000}K` : num(n));
   const pick = (px: number) => setAt(Math.max(0, Math.min(values.length - 1, Math.round(((px - L) / (w - L - R)) * (values.length - 1)))));
   return (
-    <figure className="ad-chart" ref={box}>
+    <figure className="mgr-chart" ref={box}>
       <svg width={w} height={H} role="img" tabIndex={0} aria-label={`${label}, ${values.length} days, highest ${format(peak)}`}
         onPointerMove={(e) => pick(e.clientX - e.currentTarget.getBoundingClientRect().left)} onPointerLeave={() => setAt(null)} onBlur={() => setAt(null)}
         onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setAt((p) => Math.max(0, Math.min(values.length - 1, (p ?? values.length) + (e.key === 'ArrowLeft' ? -1 : 1)))); } }}>
@@ -205,23 +205,23 @@ export function DailyChart({ label, dates, values, format = num }: { label: stri
         <path className="line" d={line} />
         {at !== null && <><line className="cross" x1={x(at)} x2={x(at)} y1={T} y2={H - B} /><circle cx={x(at)} cy={y(values[at])} r={4.5} /></>}
       </svg>
-      {at !== null && <div className="ad-tip" style={{ left: Math.min(w - 130, Math.max(0, x(at) - 60)) }}><b>{format(values[at])}</b><span>{day(dates[at])}</span></div>}
-      <details><summary>Show as table</summary><div className="ad-scroll tall"><table className="ad-table"><tbody>{dates.map((d, i) => <tr key={d}><td>{day(d)}</td><td>{format(values[i])}</td></tr>).reverse()}</tbody></table></div></details>
+      {at !== null && <div className="mgr-tip" style={{ left: Math.min(w - 130, Math.max(0, x(at) - 60)) }}><b>{format(values[at])}</b><span>{day(dates[at])}</span></div>}
+      <details><summary>Show as table</summary><div className="mgr-scroll tall"><table className="mgr-table"><tbody>{dates.map((d, i) => <tr key={d}><td>{day(d)}</td><td>{format(values[i])}</td></tr>).reverse()}</tbody></table></div></details>
     </figure>
   );
 }
 
 export function Bars({ rows, empty }: { rows: { label: string; value: number; note?: string }[]; empty: string }) {
-  if (!rows.length) return <p className="ad-note">{empty}</p>;
+  if (!rows.length) return <p className="mgr-note">{empty}</p>;
   const max = Math.max(...rows.map((r) => r.value), 1);
-  return <ul className="ad-bars">{rows.map((r) => <li key={r.label} title={r.note}><span>{r.label}</span><i><b style={{ width: `${(r.value / max) * 100}%` }} /></i><em>{num(r.value)}</em>{r.note && <small>{r.note}</small>}</li>)}</ul>;
+  return <ul className="mgr-bars">{rows.map((r) => <li key={r.label} title={r.note}><span>{r.label}</span><i><b style={{ width: `${(r.value / max) * 100}%` }} /></i><em>{num(r.value)}</em>{r.note && <small>{r.note}</small>}</li>)}</ul>;
 }
 
 export function Meter({ label, used, total, text }: { label: string; used: number; total: number | null; text: string }) {
   const pct = total ? Math.min(100, (used / total) * 100) : 0;
   const tone: Tone = pct >= 90 ? 'bad' : pct >= 75 ? 'warn' : 'good';
   return (
-    <div className="ad-meter">
+    <div className="mgr-meter">
       <span>{label}</span><em>{text}{total && pct >= 75 ? <Status tone={tone}>{pct >= 90 ? 'Nearly full' : 'Filling up'}</Status> : null}</em>
       {total ? <div className={tone} role="meter" aria-label={label} aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><b style={{ width: `${pct}%` }} /></div> : null}
     </div>

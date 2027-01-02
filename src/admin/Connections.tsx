@@ -15,8 +15,8 @@ export function Connections() {
     <>
       <LoadState error={error} loading={loading} empty={!data} />
       {data && <>
-        {!data.encryptionReady && <p className="ad-note bad" role="alert">Keys cannot be saved yet. Add <code>putenv('EMPIRE_APP_KEY=…')</code> with a long random text to <code>api/config.local.php</code> on the server.</p>}
-        <div className="ad-grid">
+        {!data.encryptionReady && <p className="mgr-note bad" role="alert">Keys cannot be saved yet. Add <code>putenv('EMPIRE_APP_KEY=…')</code> with a long random text to <code>api/config.local.php</code> on the server.</p>}
+        <div className="mgr-grid">
           <Group data={data} onSaved={reload} title="Website" fields={[{ name: 'site_url', label: 'Address of the game', help: 'Payment gateways send players back here.' }]} />
           <Group data={data} onSaved={reload} title="eSewa" help="From your eSewa merchant account: the product (merchant) code and the secret key for ePay v2." fields={[
             { name: 'esewa_enabled', label: 'Offer eSewa to players', type: 'checkbox' }, { name: 'esewa_mode', label: 'Mode', type: 'select', options: MODES }, { name: 'esewa_product_code', label: 'Product code' }, { name: 'esewa_secret', label: 'Secret key', secret: true }]} />
@@ -33,8 +33,8 @@ export function Connections() {
           <Group data={data} onSaved={reload} title="Multiplayer server" help={<>Start <code>server.mjs</code> with the environment variable <code>EMPIRE_WS_ADMIN_KEY</code> (16 or more characters) and enter the same key here.</>} fields={[
             { name: 'game_server_url', label: 'Address', help: 'With https://, for example https://play.example.com' }, { name: 'game_server_key', label: 'Key', secret: true }]} />
           <Panel title="Scheduled job">
-            <p className="ad-note">In cPanel → Cron Jobs, run this every 10 minutes. It credits players who closed the page before returning from a payment.</p>
-            <pre className="ad-log">php /home/emperor/{site.replace(/^https?:\/\//, '')}/api/cron.php</pre>
+            <p className="mgr-note">In cPanel → Cron Jobs, run this every 10 minutes. It credits players who closed the page before returning from a payment.</p>
+            <pre className="mgr-log">php /home/emperor/{site.replace(/^https?:\/\//, '')}/api/cron.php</pre>
           </Panel>
         </div>
       </>}
@@ -62,26 +62,26 @@ function Group({ data, title, help, fields, onSaved }: { data: Data; title: stri
   };
   return (
     <Panel title={title}>
-      <form className="ad-form" onSubmit={save}>
-        {help && <p className="ad-note">{help}</p>}
+      <form className="mgr-form" onSubmit={save}>
+        {help && <p className="mgr-note">{help}</p>}
         {fields.map((f) => {
           const cur = data.settings[f.name];
           if (!f.secret) return <FieldInput key={f.name} f={f} value={edits[f.name] ?? (f.type === 'checkbox' ? cur === '1' : String(cur))} onChange={(v) => set(f.name, v)} />;
           const s = cur as Secret;
           const removing = edits[f.name] === '';
           return (
-            <div key={f.name} className="ad-secret">
-              <label className="ad-field"><span>{f.label}</span>
+            <div key={f.name} className="mgr-secret">
+              <label className="mgr-field"><span>{f.label}</span>
                 <input type="password" autoComplete="new-password" placeholder={s.unreadable ? 'Saved with a different EMPIRE_APP_KEY. Enter it again.' : s.set ? `Saved (${s.hint})` : 'Not set'} value={String(edits[f.name] ?? '')}
                   onChange={(e) => (e.target.value ? set(f.name, e.target.value) : setEdits(({ [f.name]: _drop, ...rest }) => rest))} />
                 {f.help && <small>{f.help}</small>}
               </label>
               {s.set && edits[f.name] === undefined && <button type="button" onClick={() => set(f.name, '')}>Remove</button>}
-              {removing && <span className="ad-note">Removed when you save</span>}
+              {removing && <span className="mgr-note">Removed when you save</span>}
             </div>
           );
         })}
-        {error && <p className="ad-note bad" role="alert">{error}</p>}
+        {error && <p className="mgr-note bad" role="alert">{error}</p>}
         <footer><button type="submit" className="primary" disabled={busy || !Object.keys(edits).length}>{busy ? 'Saving…' : 'Save'}</button></footer>
       </form>
     </Panel>

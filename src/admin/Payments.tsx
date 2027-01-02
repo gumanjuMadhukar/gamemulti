@@ -29,7 +29,7 @@ export function Payments({ go }: PageProps) {
   const actions = (t: Tx) => {
     const sum = `${money(t.amount, t.currency)} for ${num(t.uc_delta)} UC, ${t.username}`;
     return (
-      <span className="ad-row-actions">
+      <span className="mgr-row-actions">
         {t.provider === 'manual' && t.status === 'pending' && <>
           <button type="button" className="primary" onClick={() => setAsk({ title: 'Approve bank transfer', submit: `Credit ${num(t.uc_delta)} UC`, text: <><p>{sum}</p><p>Reference: <b>{t.external_ref || 'not submitted yet'}</b></p><p>Check that the money is in your account first.</p></>, run: async () => { await post({ action: 'approve', id: t.id }); return 'Approved and credited.'; } })}>Approve</button>
           <button type="button" onClick={() => setAsk({ title: 'Reject bank transfer', submit: 'Reject', danger: true, text: sum, fields: [{ name: 'note', label: 'Reason', value: 'Transfer not found' }], run: async (v) => { await post({ action: 'reject', id: t.id, note: v.note }); return 'Rejected.'; } })}>Reject</button></>}
@@ -64,7 +64,7 @@ export function Payments({ go }: PageProps) {
 
   return (
     <>
-      <div className="ad-filters">
+      <div className="mgr-filters">
         <Choice label="Show" value={kind} onChange={reset(setKind)} options={[['topups', 'Top-ups'], ['review', 'Waiting for approval'], ['all', 'Every balance change']]} />
         {kind !== 'review' && <Choice label="Status" value={status} onChange={reset(setStatus)} options={[['', 'Any status'], ['pending', 'Pending'], ['completed', 'Completed'], ['failed', 'Failed'], ['refunded', 'Refunded']]} />}
         <Search placeholder="Player or reference" onSearch={reset(setQ)} />
@@ -73,20 +73,20 @@ export function Payments({ go }: PageProps) {
       </div>
       <LoadState error={error} loading={loading} empty={!data} />
       {data && (
-        <div className={loading ? 'ad-dim' : ''}>
+        <div className={loading ? 'mgr-dim' : ''}>
           <Table empty={kind === 'review' ? 'No transfers are waiting.' : 'No payments match.'} head={['Player', 'Method', 'Amount', 'Credited', 'Status', 'Created', '']} rows={data.rows.map((t) => ({ key: t.id, cells: [
-            <b>{t.username}</b>, <>{name(t.provider)}{!!t.test && <em className="ad-tag">test</em>}{t.external_ref && <small>{t.external_ref}</small>}</>,
+            <b>{t.username}</b>, <>{name(t.provider)}{!!t.test && <em className="mgr-tag">test</em>}{t.external_ref && <small>{t.external_ref}</small>}</>,
             Number(t.amount) ? money(t.amount, t.currency) : '–', <>{t.uc_delta ? `${num(t.uc_delta)} UC` : ''}{t.bp_delta ? ` ${num(t.bp_delta)} BP` : ''}</>,
             <><Status tone={TONE[t.status]}>{title(t.status)}</Status>{t.note && <small>{t.note}</small>}</>, when(t.created_at), actions(t)
           ] }))} />
           <Pager page={page} per={data.per} total={data.total} onPage={setPage} />
-          <div className="ad-grid">
+          <div className="mgr-grid">
             <Panel title="UC packs" side={<button type="button" onClick={() => setAsk(editPack())}>New pack</button>}>
               <Table empty="No packs yet." head={['Pack', 'NPR', 'USD', 'Status']} rows={data.packs.map((p) => ({ key: p.id, onOpen: () => setAsk(editPack(p)), cells: [<button type="button" className="link"><b>{num(p.uc)} UC</b>{p.bonus_uc > 0 && <small>+{num(p.bonus_uc)} bonus</small>}</button>, num(p.price_npr), num(p.price_usd), <Status tone={p.active ? 'good' : 'idle'}>{p.active ? 'On sale' : 'Hidden'}</Status>] }))} />
             </Panel>
             <Panel title="Payment methods" side={<button type="button" onClick={() => go('connections')}>Set up</button>}>
               <Table empty="" head={['Method', 'Status']} rows={data.providers.map((p) => ({ key: p.id, cells: [<b>{p.label}</b>, <Status tone={!p.ready ? 'idle' : p.test ? 'warn' : 'good'}>{!p.ready ? 'Not connected' : p.test ? 'Test mode, no real money' : 'Live'}</Status>] }))} />
-              <p className="ad-note">Automatic check of unfinished payments: {data.cronLastRun ? `last ran ${ago(data.cronLastRun)}` : 'not set up yet. Add the cron job shown under Connections.'}</p>
+              <p className="mgr-note">Automatic check of unfinished payments: {data.cronLastRun ? `last ran ${ago(data.cronLastRun)}` : 'not set up yet. Add the cron job shown under Connections.'}</p>
             </Panel>
           </div>
         </div>

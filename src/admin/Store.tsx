@@ -26,10 +26,10 @@ export function Store({ isAdmin }: PageProps) {
   });
   return (
     <>
-      {isAdmin && <div className="ad-filters"><button type="button" className="primary" onClick={() => setAsk(edit())}>New item</button></div>}
+      {isAdmin && <div className="mgr-filters"><button type="button" className="primary" onClick={() => setAsk(edit())}>New item</button></div>}
       <LoadState error={error} loading={loading} empty={!data} />
       {data && <Table empty="The store is empty." head={['Item', 'Category', 'Rarity', 'BP', 'UC', 'Discount', 'Owners', 'Status']} rows={data.items.map((i) => ({ key: i.id, onOpen: isAdmin ? () => setAsk(edit(i)) : undefined, cells: [
-        <span className="ad-item"><i style={{ background: `linear-gradient(135deg, ${i.color_hex} 50%, ${i.accent_hex} 50%)` }} />{isAdmin ? <button type="button" className="link"><b>{i.name}</b><small>{i.id}</small></button> : <b>{i.name}</b>}</span>,
+        <span className="mgr-item"><i style={{ background: `linear-gradient(135deg, ${i.color_hex} 50%, ${i.accent_hex} 50%)` }} />{isAdmin ? <button type="button" className="link"><b>{i.name}</b><small>{i.id}</small></button> : <b>{i.name}</b>}</span>,
         title(i.category), title(i.rarity), i.price_bp ? num(i.price_bp) : '–', i.price_uc ? num(i.price_uc) : '–', i.discount_pct ? `${i.discount_pct}%` : '–', num(i.owners), <Status tone={i.active ? 'good' : 'idle'}>{i.active ? 'On sale' : 'Hidden'}</Status>
       ] }))} />}
       {ask && <AskDialog ask={ask} onDone={(c) => { setAsk(null); if (c) reload(); }} />}
